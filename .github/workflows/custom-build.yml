@@ -1,0 +1,37 @@
+name: Custom Build (403 fixes)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Signing with repo keystore
+        run: |
+          cp keystore/livetv-fork.jks "$RUNNER_TEMP/key.jks"
+          echo "NUVIO_RELEASE_STORE_FILE=$RUNNER_TEMP/key.jks" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_KEY_ALIAS=livetv" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_KEY_PASSWORD=livetvfork" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_STORE_PASSWORD=livetvfork" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        run: ./gradlew :app:assembleFullRelease --stacktrace -PlivetvTestBuild=false
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuvio-one-custom
+          path: |
+            app/build/outputs/apk/full/release/*.apk
+          if-no-files-found: error
