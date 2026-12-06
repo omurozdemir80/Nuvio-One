@@ -3,6 +3,9 @@ name: Custom Build (403 fixes)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -43,3 +46,15 @@ jobs:
           path: |
             app/build/outputs/apk/full/release/*.apk
           if-no-files-found: error
+
+      - name: Publish APK as GitHub Release (fast direct download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="custom-${{ github.run_number }}"
+          gh release create "$TAG" \
+            app/build/outputs/apk/full/release/app-full-armeabi-v7a-release.apk \
+            --title "Nuvio One Custom $TAG" \
+            --notes "Custom build with URL/header fixes and subtitle improvements." \
+            --repo "$GITHUB_REPOSITORY"
+          echo "DOWNLOAD_URL=https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/app-full-armeabi-v7a-release.apk" >> "$GITHUB_OUTPUT"
