@@ -17,7 +17,10 @@ import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.coroutineContext
 import okhttp3.Call
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -48,6 +51,10 @@ class PluginRuntime @Inject constructor() {
 
     private val gson: Gson = GsonBuilder().create()
 
+    // Simple in-memory cookie jar: WAFs ("Çelik Kalkan"/Cloudflare-style) often set a
+    // clearance cookie on the first 403 and let the retry through.
+    private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
+
     private val httpClient = OkHttpClient.Builder()
         .dns(com.nuvio.tv.core.network.IPv4FirstDns())
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -56,6 +63,28 @@ class PluginRuntime @Inject constructor() {
         .followRedirects(true)
         .followSslRedirects(true)
         .proxy(java.net.Proxy.NO_PROXY)
+        .cookieJar(object : CookieJar {
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                val host = url.host
+                val list = cookieStore.getOrPut(host) { mutableListOf() }
+                synchronized(list) {
+                    cookies.forEach { cookie ->
+                        list.removeAll { it.name == cookie.name }
+                        list.add(cookie)
+                    }
+                }
+            }
+
+            override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                val now = System.currentTimeMillis()
+                return cookieStore[url.host]?.let { list ->
+                    synchronized(list) {
+                        list.retainAll { it.expiresAt > now }
+                        list.toList()
+                    }
+                } ?: emptyList()
+            }
+        })
         .dispatcher(okhttp3.Dispatcher(
             java.util.concurrent.Executors.newCachedThreadPool { runnable ->
                 Thread({
@@ -545,9 +574,45 @@ class PluginRuntime @Inject constructor() {
                 // Ignore header parsing errors
             }
 
-            // Default User-Agent
-            if (!headers.containsKey("User-Agent")) {
-                headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            // Default browser-like headers. Many providers run WAFs (nginx 403,
+            // "Çelik Kalkan"/Cloudflare-style "Just a moment") that reject bare
+            // OkHttp requests which lack a real browser User-Agent/Referer.
+            fun hasHeader(name: String): Boolean =
+                headers.keys.any { it.equals(name, ignoreCase = true) }
+
+            fun putIfMissing(name: String, value: String) {
+                if (!hasHeader(name)) headers[name] = value
+            }
+
+            putIfMissing(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+            putIfMissing(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
+            )
+            putIfMissing("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+            putIfMissing("Cache-Control", "no-cache")
+            putIfMissing("sec-ch-ua", "\"Not_A Brand\";v=\"8\", \"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\"")
+            putIfMissing("sec-ch-ua-mobile", "?0")
+            putIfMissing("sec-ch-ua-platform", "\"Windows\"")
+            putIfMissing("Upgrade-Insecure-Requests", "1")
+            putIfMissing(
+                "Sec-Fetch-Dest", if (method.uppercase() == "GET") "document" else "empty"
+            )
+            putIfMissing("Sec-Fetch-Mode", if (method.uppercase() == "GET") "navigate" else "cors")
+            putIfMissing("Sec-Fetch-Site", "none")
+
+            // Same-origin Referer/Origin: defeats hotlink protection on the
+            // provider play pages (e.g. cizgimax.online /oynat/ 403).
+            val origin = runCatching {
+                URL(url).let { "${it.protocol}://${it.authority}" }
+            }.getOrNull()
+            if (origin != null) {
+                putIfMissing("Referer", "$origin/")
+                if (method.uppercase() != "GET") putIfMissing("Origin", origin)
             }
 
             val requestBuilder = Request.Builder()
@@ -588,7 +653,20 @@ class PluginRuntime @Inject constructor() {
             inFlightCalls.add(call)
 
             try {
-                val response = call.execute()
+                var response = call.execute()
+                // WAF clearance: on 403/428 retry once — the cookie jar forwards any
+                // Set-Cookie from the first response on the retry.
+                if (response.code == 403 || response.code == 428) {
+                    Log.w(TAG, "Fetch got HTTP ${response.code}, retrying once with cookies: $url")
+                    response.close()
+                    val retryCall = client.newCall(request)
+                    inFlightCalls.add(retryCall)
+                    try {
+                        response = retryCall.execute()
+                    } finally {
+                        inFlightCalls.remove(retryCall)
+                    }
+                }
 
                 response.use { httpResponse ->
                     val bodyContentType = httpResponse.body?.contentType()
