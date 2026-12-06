@@ -171,7 +171,9 @@ internal object PlayerPlaybackNetworking {
             }
             if (request.header("Referer").isNullOrBlank()) {
                 val url = request.url
-                next.header("Referer", "${url.scheme}://${url.authority}/")
+                val defaultPort = if (url.scheme.equals("https", true)) 443 else 80
+                val portSuffix = if (url.port == defaultPort) "" else ":${url.port}"
+                next.header("Referer", "${url.scheme}://${url.host}$portSuffix/")
             }
             if (request.header("Accept").isNullOrBlank()) {
                 next.header("Accept", "*/*")
