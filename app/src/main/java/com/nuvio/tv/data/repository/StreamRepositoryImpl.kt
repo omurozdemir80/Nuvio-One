@@ -607,7 +607,73 @@ class StreamRepositoryImpl @Inject constructor(
         return repositoriesById[repositoryId]?.name?.takeIf { it.isNotBlank() } ?: name
     }
 
+    /**
+     * Normalizes direct-file URLs coming from third-party scrapers.
+     * Many scrapers return raw filenames with spaces/brackets which
+     * ExoPlayer/mpv curl rejects with "URL using bad/illegal format".
+     * Magnet/data URLs and already encoded paths are left untouched.
+     */
+    private fun normalizeDirectUrl(raw: String): String {
+        if (raw.startsWith("magnet:", ignoreCase = true) ||
+            raw.startsWith("data:", ignoreCase = true) ||
+            raw.startsWith("file:", ignoreCase = true)
+        ) return raw
+        val schemeEnd = raw.indexOf("://")
+        if (schemeEnd < 0) return raw
+        val prefix = raw.substring(0, schemeEnd + 3)
+        val rest = raw.substring(schemeEnd + 3)
+        val slash = rest.indexOf('/')
+        val authority = if (slash >= 0) rest.substring(0, slash) else rest
+        val path = if (slash >= 0) rest.substring(slash) else ""
+        if (path.isEmpty()) return raw
+        val encoded = buildString(path.length + 16) {
+            for (c in path) {
+                when (c) {
+                    ' ' -> append("%20")
+                    '[' -> append("%5B")
+                    ']' -> append("%5D")
+                    '(' -> append("%28")
+                    ')' -> append("%29")
+                    else -> append(c)
+                }
+            }
+        }
+        return prefix + authority + encoded
+    }
+
+    private fun directUrlOrigin(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) return null
+        val rest = url.substring(schemeEnd + 3)
+        val slash = rest.indexOf('/')
+        val authority = if (slash >= 0) rest.substring(0, slash) else rest
+        if (authority.isEmpty()) return null
+        return url.substring(0, schemeEnd + 3) + authority + "/"
+    }
+
+    private fun needsProxyHeaders(url: String): Boolean {
+        return listOf(
+            "hubcloud", "hubdrive", "workers.dev", "r2.dev", "111477",
+            "pixeldrain", "wetransfer", "mediafire"
+        ).any { url.contains(it, ignoreCase = true) }
+    }
+
     private fun LocalScraperResult.toPluginStream(scraper: ScraperInfo, addonName: String): Stream {
+        val normalizedUrl = normalizeDirectUrl(url)
+        val effectiveHeaders = headers?.toMutableMap() ?: mutableMapOf()
+        if (needsProxyHeaders(normalizedUrl)) {
+            val origin = directUrlOrigin(normalizedUrl)
+            if (origin != null) {
+                if (!effectiveHeaders.containsKey("User-Agent")) {
+                    effectiveHeaders["User-Agent"] =
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
+                }
+                if (!effectiveHeaders.containsKey("Referer")) effectiveHeaders["Referer"] = origin
+                if (!effectiveHeaders.containsKey("Origin")) effectiveHeaders["Origin"] = origin.trimEnd('/')
+                if (!effectiveHeaders.containsKey("Accept")) effectiveHeaders["Accept"] = "*/*"
+            }
+        }
         val baseTitle = title.takeIf { it.isNotBlank() }
         val baseName = name?.takeIf { it.isNotBlank() }
         val quality = quality?.takeIf { it.isNotBlank() }
@@ -623,16 +689,16 @@ class StreamRepositoryImpl @Inject constructor(
         return Stream(
             name = displayName,
             title = displayTitle,
-            url = url,
+            url = normalizedUrl,
             addonName = addonName,
             pluginSourceName = scraper.name,
             addonLogo = null,
             description = buildDescription(this),
             behaviorHints = StreamBehaviorHints(
                 notWebReady = null,
-                bingeGroup = pluginBingeGroup(scraperId = scraper.id, url = url, name = name, title = title, language = language, quality = quality),
+                bingeGroup = pluginBingeGroup(scraperId = scraper.id, url = normalizedUrl, name = name, title = title, language = language, quality = quality),
                 countryWhitelist = null,
-                proxyHeaders = headers?.let { ProxyHeaders(request = it, response = null) },
+                proxyHeaders = effectiveHeaders.takeIf { it.isNotEmpty() }?.let { ProxyHeaders(request = it, response = null) },
                 audioDelayMs = audioDelayMs,
                 audioDelayLanguage = audioDelayLanguage
             ),
