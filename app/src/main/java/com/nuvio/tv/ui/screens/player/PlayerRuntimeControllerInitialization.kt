@@ -1145,28 +1145,34 @@ internal fun PlayerRuntimeController.initializePlayer(
             }
 
             _exoPlayer = if (useLibass) {
-                // Set libass render scale before building the player - this controls
-                // the rasterization resolution of the atlas pipeline.
-                com.nuvio.tv.libass.media.AssHandler.setRenderScale(
-                    playerSettings.libassRenderScale.scale
-                )
-                val playerDataSourceFactory = prepared?.policy?.let {
-                    androidx.media3.datasource.DefaultDataSource.Factory(context, it.httpFactory())
-                } ?: PlayerPlaybackNetworking.createDataSourceFactory(context, headers)
-                ExoPlayer.Builder(context)
-                    .setBandwidthMeter(bandwidthMeter)
-                    .setLoadControl(loadControl)
-                    .setTrackSelector(trackSelector!!)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(playerDataSourceFactory, effectiveExtractorsFactory))
-                    .setReleaseTimeoutMs(PLAYER_RELEASE_TIMEOUT_MS)
-                    .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
-                    .buildWithAssSupportCompat(
-                        context = context,
-                        playerMediaSourceFactory = mediaSourceFactory,
-                        dataSourceFactory = playerDataSourceFactory,
-                        extractorsFactory = effectiveExtractorsFactory,
-                        renderersFactory = renderersFactory
+                try {
+                    // Set libass render scale before building the player - this controls
+                    // the rasterization resolution of the atlas pipeline.
+                    com.nuvio.tv.libass.media.AssHandler.setRenderScale(
+                        playerSettings.libassRenderScale.scale
                     )
+                    val playerDataSourceFactory = prepared?.policy?.let {
+                        androidx.media3.datasource.DefaultDataSource.Factory(context, it.httpFactory())
+                    } ?: PlayerPlaybackNetworking.createDataSourceFactory(context, headers)
+                    ExoPlayer.Builder(context)
+                        .setBandwidthMeter(bandwidthMeter)
+                        .setLoadControl(loadControl)
+                        .setTrackSelector(trackSelector!!)
+                        .setMediaSourceFactory(DefaultMediaSourceFactory(playerDataSourceFactory, effectiveExtractorsFactory))
+                        .setReleaseTimeoutMs(PLAYER_RELEASE_TIMEOUT_MS)
+                        .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
+                        .buildWithAssSupportCompat(
+                            context = context,
+                            playerMediaSourceFactory = mediaSourceFactory,
+                            dataSourceFactory = playerDataSourceFactory,
+                            extractorsFactory = effectiveExtractorsFactory,
+                            renderersFactory = renderersFactory
+                        )
+                } catch (e: Exception) {
+                    // Libass native library crash'tu - fallback default player
+                    Log.w(TAG, "Libass initialization failed, falling back to default player", e)
+                    buildDefaultPlayer()
+                }
             } else {
                 buildDefaultPlayer()
             }
