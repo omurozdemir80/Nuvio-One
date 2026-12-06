@@ -1170,7 +1170,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         )
                 } catch (e: Exception) {
                     // Libass native library crash'tu - fallback default player
-                    Log.w(TAG, "Libass initialization failed, falling back to default player", e)
+                    Log.w(PlayerRuntimeController.TAG, "Libass initialization failed, falling back to default player", e)
                     buildDefaultPlayer()
                 }
             } else {
