@@ -12,6 +12,16 @@ import kotlin.math.abs
 
 private const val MPV_RESUME_SEEK_TOLERANCE_MS = 1500L
 
+/** True when the chain contains an UnsatisfiedLinkError (native lib like libmpv.so failed to load). */
+private fun Throwable.isNativeLibraryLoadFailure(): Boolean {
+    var t: Throwable? = this
+    while (t != null) {
+        if (t is UnsatisfiedLinkError) return true
+        t = t.cause
+    }
+    return false
+}
+
 internal fun PlayerRuntimeController.attachMpvView(view: NuvioMpvSurfaceView?) {
     if (mpvView === view) return
     mpvView = view
@@ -63,6 +73,10 @@ internal fun PlayerRuntimeController.attachMpvView(view: NuvioMpvSurfaceView?) {
         scheduleHideControls()
         emitScrobbleStart()
     }.onFailure {
+        if (it.isNativeLibraryLoadFailure()) {
+            mpvNativeLoadFailed = true
+            Log.e(PlayerRuntimeController.TAG, "libmpv native library unavailable on this device; MPV disabled for this session")
+        }
         val technical = it.message?.trim()?.takeIf { message -> message.isNotEmpty() }
         val explanation = context.getString(com.nuvio.tv.R.string.player_error_mpv_surface_failed)
         val detailedError = if (technical == null || technical.equals(explanation, ignoreCase = true)) {
@@ -189,6 +203,10 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
         scheduleHideControls()
         emitScrobbleStart()
     }.onFailure { error ->
+        if (error.isNativeLibraryLoadFailure()) {
+            mpvNativeLoadFailed = true
+            Log.e(PlayerRuntimeController.TAG, "libmpv native library unavailable on this device; MPV disabled for this session")
+        }
         Log.e(PlayerRuntimeController.TAG, "libmpv initialize failed: ${error.message}", error)
         val technical = error.message?.trim()?.takeIf { it.isNotEmpty() }
         val explanation = context.getString(com.nuvio.tv.R.string.player_error_mpv_playback_failed)

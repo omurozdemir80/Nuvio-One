@@ -18,10 +18,13 @@ internal fun PlayerRuntimeController.maybeAutoSwitchInternalPlayerOnStartupError
     if (!isStartupPhaseForEngineFailover()) return false
 
     val targetEngine = when (currentInternalPlayerEngine) {
-        InternalPlayerEngine.EXOPLAYER -> InternalPlayerEngine.MVP_PLAYER
+        // Never fail over INTO mpv on devices where libmpv.so could not be loaded.
+        InternalPlayerEngine.EXOPLAYER ->
+            if (mpvNativeLoadFailed) InternalPlayerEngine.VLC_PLAYER else InternalPlayerEngine.MVP_PLAYER
         InternalPlayerEngine.MVP_PLAYER -> InternalPlayerEngine.EXOPLAYER
         InternalPlayerEngine.VLC_PLAYER -> InternalPlayerEngine.EXOPLAYER
-        InternalPlayerEngine.AUTO -> if (mpvView != null) InternalPlayerEngine.EXOPLAYER else InternalPlayerEngine.MVP_PLAYER
+        InternalPlayerEngine.AUTO ->
+            if (mpvView != null || mpvNativeLoadFailed) InternalPlayerEngine.EXOPLAYER else InternalPlayerEngine.MVP_PLAYER
     }
     beginSwitchTraceSession(reason = "startup-failover", targetEngine = targetEngine)
     logSwitchTrace(

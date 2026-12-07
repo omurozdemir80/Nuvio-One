@@ -2,7 +2,8 @@ package com.nuvio.tv.core.build
 
 object AppFeaturePolicy {
     val pluginsEnabled: Boolean = true
-    val inAppUpdatesEnabled: Boolean = true
+    // Custom builds must not nag with the official in-app update dialog.
+    val inAppUpdatesEnabled: Boolean = false
     val inAppTrailerPlaybackEnabled: Boolean = true
     val externalTrailerPlaybackEnabled: Boolean = true
     val supportNuvioEnabled: Boolean = true
