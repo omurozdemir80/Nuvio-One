@@ -83,7 +83,9 @@ class UpdateViewModel @Inject constructor(
             downloadStore.clearIfInstalled()
             consumeAutoInstalledUpdate()
             syncBackgroundJobs()
-            if (enabled && !BuildConfig.IS_DEBUG_BUILD) {
+            if (enabled && !BuildConfig.IS_DEBUG_BUILD &&
+                com.nuvio.tv.core.build.AppFeaturePolicy.inAppUpdatesEnabled
+            ) {
                 checkForUpdates(force = false, showNoUpdateFeedback = false)
             }
         }

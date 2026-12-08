@@ -1219,6 +1219,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             }
 
             _exoPlayer = if (useLibass) {
+              try {
                 // Set libass render scale before building the player - this controls
                 // the rasterization resolution of the atlas pipeline.
                 com.nuvio.tv.libass.media.AssHandler.setRenderScale(
@@ -1248,6 +1249,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                         extractorsFactory = effectiveExtractorsFactory,
                         renderersFactory = renderersFactory
                     )
+              } catch (e: Throwable) {
+                // Libass native library may fail to load on some TVs (UnsatisfiedLinkError) - fallback default player
+                android.util.Log.w(PlayerRuntimeController.TAG, "Libass initialization failed, falling back to default player", e)
+                buildDefaultPlayer()
+              }
             } else {
                 buildDefaultPlayer()
             }

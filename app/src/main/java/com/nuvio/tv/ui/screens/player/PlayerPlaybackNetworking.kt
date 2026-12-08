@@ -28,6 +28,11 @@ import javax.net.ssl.X509TrustManager
 internal object PlayerPlaybackNetworking {
     private const val LOOPBACK_READ_TIMEOUT_SECONDS = 65L
 
+    /** Full desktop Chrome UA used when a stream carries no User-Agent of its own. */
+    internal const val BROWSER_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
     private val trustAllManager = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
 
@@ -154,6 +159,29 @@ internal object PlayerPlaybackNetworking {
         val builder = playbackHttpClient.newBuilder()
         if (useLongReadTimeout) {
             builder.readTimeout(LOOPBACK_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        }
+        // Fill in browser-like headers when the stream did not provide them. Many
+        // CDNs/WAFs answer the bare ExoPlayer UA with 403 ("yayın engellendi").
+        // Added BEFORE the proxyHeaders interceptor so addon headers always win.
+        builder.addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val next = request.newBuilder()
+            if (request.header("User-Agent").isNullOrBlank()) {
+                next.header("User-Agent", BROWSER_USER_AGENT)
+            }
+            if (request.header("Referer").isNullOrBlank()) {
+                val url = request.url
+                val defaultPort = if (url.scheme.equals("https", true)) 443 else 80
+                val portSuffix = if (url.port == defaultPort) "" else ":${url.port}"
+                next.header("Referer", "${url.scheme}://${url.host}$portSuffix/")
+            }
+            if (request.header("Accept").isNullOrBlank()) {
+                next.header("Accept", "*/*")
+            }
+            if (request.header("Accept-Language").isNullOrBlank()) {
+                next.header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+            }
+            chain.proceed(next.build())
         }
         val proxyHeaders = defaultHeaders.filterKeys { key ->
             !key.equals("Range", ignoreCase = true)

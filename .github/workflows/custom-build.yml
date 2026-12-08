@@ -1,0 +1,61 @@
+name: Custom Build (403 fixes)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Write app config
+        run: |
+          {
+            echo "NUVIO_SUPABASE_URL=https://api.nuvio.tv"
+            echo "NUVIO_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzgxNTIxMzQ2LCJleHAiOjE5MzkyMDEzNDZ9.tmQaj682pwzehpqlgCDMnySOqiUvpgRbrE43T4VJpDI"
+            echo "NUVIO_SUPABASE_FALLBACK_URL=https://api.nuvio.tv"
+            echo "TMDB_API_KEY=500330721680edb6d5f7f12ba7cd9023"
+          } > local.properties
+
+      - name: Signing with repo keystore
+        run: |
+          cp keystore/livetv-fork.jks "$RUNNER_TEMP/key.jks"
+          echo "NUVIO_RELEASE_STORE_FILE=$RUNNER_TEMP/key.jks" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_KEY_ALIAS=livetv" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_KEY_PASSWORD=livetvfork" >> "$GITHUB_ENV"
+          echo "NUVIO_RELEASE_STORE_PASSWORD=livetvfork" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        run: ./gradlew :app:assembleFullRelease --stacktrace -PlivetvTestBuild=false -PlivetvBuildNumber=202 -PlivetvVersionName=1.2.0-beta.4.7-custom
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuvio-one-custom
+          path: |
+            app/build/outputs/apk/full/release/*.apk
+          if-no-files-found: error
+
+      - name: Publish APK as GitHub Release (fast direct download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="custom-${{ github.run_number }}"
+          gh release create "$TAG" \
+            app/build/outputs/apk/full/release/app-full-armeabi-v7a-release.apk \
+            --title "Nuvio One Custom $TAG" \
+            --notes "Custom build with URL/header fixes and subtitle improvements." \
+            --repo "$GITHUB_REPOSITORY"
+          echo "DOWNLOAD_URL=https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/app-full-armeabi-v7a-release.apk" >> "$GITHUB_OUTPUT"
