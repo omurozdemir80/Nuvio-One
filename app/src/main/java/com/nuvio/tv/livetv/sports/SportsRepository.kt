@@ -907,6 +907,14 @@ class SportsRepository @Inject constructor(
     private val _matching = MutableStateFlow(false)
     /** Looking through your channels and guide (the first time takes a few seconds). */
     val matching: StateFlow<Boolean> = _matching.asStateFlow()
+    /** Where this round's scores came from, for the round line in the report (cleared each round). */
+    private val roundTally = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    private var scoreRounds = 0
+
+    private fun tally(what: String) {
+        roundTally.getOrPut(what) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+    }
+
     private val _problem = MutableStateFlow<String?>(null)
     /** Something went wrong getting scores (shown quietly on the page). */
     val problem: StateFlow<String?> = _problem.asStateFlow()
@@ -985,7 +993,8 @@ class SportsRepository @Inject constructor(
     private fun followedGameOn(): Boolean {
         val f = follows.value
         val alerts = settings.value.scoringAlerts && f.teams.isNotEmpty()
-        val picked = f.alertGames.mapTo(HashSet()) { it.eventId }
+        // Scoring Alerts off means no game pop-ups, including games picked one at a time.
+        val picked: Set<String> = if (settings.value.scoringAlerts) f.alertGames.mapTo(HashSet()) { it.eventId } else emptySet()
         if (!alerts && picked.isEmpty()) return false
         val now = System.currentTimeMillis()
         return (leagueData.value.values + weekData.value.values).any { d ->
@@ -1195,6 +1204,7 @@ class SportsRepository @Inject constructor(
         if (due.isEmpty()) return
         _loading.value = true
         val roundStart = System.currentTimeMillis()
+        roundTally.clear()
         val read = java.util.concurrent.atomic.AtomicInteger()
         val same = java.util.concurrent.atomic.AtomicInteger()
         val ready = java.util.concurrent.atomic.AtomicInteger()
@@ -1237,6 +1247,7 @@ class SportsRepository @Inject constructor(
                     val compact = if (useDirect && !quietNow) null else sportsCatching {
                         fromCompact(l, "d", days, now, leagueData.value[l.id] != null) { i -> if (i == 1) 20 * MINUTE else 90 * MINUTE }
                     }.getOrNull()
+                    if (compact != null) tally("ready-made")
                     val r = sportsCatching<List<SportsEvent>?> {
                         scoreCheckpoint(l.id)
                         if (compact != null) compact.games
@@ -1282,7 +1293,10 @@ class SportsRepository @Inject constructor(
                 }
             }
             val why = reasons.take(2).joinToString(", ")
-            _problem.value = if (failed.size >= due.size && due.isNotEmpty()) "Couldn't reach the scores service ($why). Showing what was saved." else null
+            // Only when there is nothing saved to show: with saved scores on screen, a failed round
+            // is kept in the report rather than shown as an error.
+            val nothingSaved = leagueData.value.values.none { it.events.isNotEmpty() }
+            _problem.value = if (failed.size >= due.size && due.isNotEmpty() && nothingSaved) "Couldn't reach the scores service ($why)." else null
             if (failed.isNotEmpty()) {
                 val line = "Sports: couldn't get scores for ${failed.take(6).joinToString(", ")}${if (failed.size > 6) " and ${failed.size - 6} more" else ""} ($why)"
                 if (line != lastFailLine) { lastFailLine = line; LiveTvLoadReport.add(line) }
@@ -1292,8 +1306,17 @@ class SportsRepository @Inject constructor(
             rebuildLiveScores()
             // How long a bigger round took and how much of it could be skipped (for the Start-Up Report).
             val took = System.currentTimeMillis() - roundStart
-            if (took > 5_000 || due.size >= 10) {
-                LiveTvLoadReport.add("Sports scores: ${due.size} leagues checked in ${took / 1000.0} s (${same.get()} unchanged, ${read.get()} read, ${ready.get()} of them ready-made, ${failed.size} failed)")
+            // One line per round where anything went wrong or was slow, plus every sixth round, so the
+            // report shows where each league's scores came from (see [tally]) without filling up.
+            scoreRounds++
+            val refusing = feeds.espnRefusedRecently()
+            if (refusing || failed.isNotEmpty() || took > 5_000 || due.size >= 10 || scoreRounds % 6 == 0) {
+                val sources = roundTally.entries.sortedBy { it.key }.joinToString(" · ") { "${it.key} ${it.value.get()}" }
+                LiveTvLoadReport.add(
+                    "Sports round: ${due.size} leagues in ${took / 1000.0} s (${same.get()} unchanged, ${read.get()} read, ${ready.get()} of them ready-made, ${failed.size} failed)" +
+                        (if (sources.isNotEmpty()) " · $sources" else "") +
+                        (if (refusing) " · ESPN refusing" else "")
+                )
             }
         } finally {
             _loading.value = false
@@ -1671,9 +1694,16 @@ class SportsRepository @Inject constructor(
         val gate = Semaphore(if (smallMemory) 1 else 3)
         coroutineScopeFetch(due) { l ->
             gate.withPermit {
+                // nuvio-data's shared file keeps the past days too: read those first, and ask ESPN only
+                // for a day the file doesn't have (ESPN refuses some devices, e.g. over a VPN).
+                val shared = feeds.espnSharedRead(l.id, "past", singleDays, now) { 24 * HOUR }
+                if (shared?.unchanged == true && weekData.value["p|" + l.id] != null) return@withPermit
+                val fromShared = shared?.raws.orEmpty()
                 val raws: List<String> = singleDays.mapNotNull { d ->
-                    com.nuvio.tv.livetv.data.BackgroundWork.awaitOnDemandIdle()
-                    sportsCatching { feeds.scoreboardDayRaw(l, d) }.getOrNull()
+                    fromShared[d] ?: run {
+                        com.nuvio.tv.livetv.data.BackgroundWork.awaitOnDemandIdle()
+                        sportsCatching { feeds.scoreboardDayRaw(l, d) }.getOrNull()
+                    }
                 }
                 val at = System.currentTimeMillis()
                 val parsed = raws.flatMap { raw -> sportsCatching { SportsFeeds.parseScoreboard(l, raw) }.getOrDefault(emptyList()) }.distinctBy { it.id }
@@ -1849,7 +1879,8 @@ class SportsRepository @Inject constructor(
         var firstError: Throwable? = null
         val singles = days.mapNotNull { d ->
             scoreCheckpoint(l.id)
-            sportsCatching { feeds.scoreboardDayRaw(l, d) }.onFailure { if (firstError == null) firstError = it }.getOrNull()
+            sportsCatching { feeds.scoreboardDayRaw(l, d) }.onFailure { if (firstError == null) firstError = it }
+                .also { tally(if (it.isSuccess) "direct-ok" else "direct-failed") }.getOrNull()
         }
         if (singles.isNotEmpty()) return singles
         scoreCheckpoint(l.id)
@@ -1871,21 +1902,33 @@ class SportsRepository @Inject constructor(
         // days = [yesterday, today, tomorrow]; today can go a little longer between shared
         // refreshes than the app would ask for it itself, edge days much longer still.
         // The file is read once for all three days, and not at all when it hasn't changed.
-        val read = feeds.espnSharedRead(l.id, "day", days, now) { i -> if (i == 1) 20 * MINUTE else 90 * MINUTE }
+        // While ESPN refuses this device (VPN on, or a block), the shared file is the only source
+        // left, so an older copy is better than an error: it's used for up to six hours.
+        val refused = feeds.espnRefusedRecently()
+        val read = feeds.espnSharedRead(l.id, "day", days, now) { i ->
+            if (refused) 6 * HOUR else if (i == 1) 20 * MINUTE else 90 * MINUTE
+        }
         if (read?.unchanged == true) {
+            tally("shared-unchanged")
             if (leagueData.value[l.id] != null) return null
             feeds.forgetShared(l.id, "day")
             return fetchViaSharedCache(l, days, now)
         }
+        if (read == null) tally("shared-unreadable")
         val found = read?.raws.orEmpty()
         val byDay = days.map { d -> d to found[d] }
         val have = byDay.mapNotNull { it.second }
         val missing = byDay.filter { it.second == null }.map { it.first }
-        if (missing.isEmpty()) return have
+        if (missing.isEmpty()) {
+            tally("shared-file")
+            return have
+        }
+        tally("shared-days-missing")
         val longStale = now - lastChecked(l.id, leagueData.value[l.id]) > 90 * MINUTE
         val direct = if (longStale || have.isEmpty()) missing.mapNotNull { d ->
             scoreCheckpoint(l.id)
-            sportsCatching { feeds.scoreboardDayRaw(l, d) }.getOrNull()
+            sportsCatching { feeds.scoreboardDayRaw(l, d) }
+                .also { tally(if (it.isSuccess) "direct-ok" else "direct-failed") }.getOrNull()
         } else emptyList()
         val all = have + direct
         if (all.isEmpty()) throw java.io.IOException("not in the shared cache yet, and no answer from ESPN")
@@ -2851,7 +2894,8 @@ class SportsRepository @Inject constructor(
     private fun noticeScoring(league: League, before: List<SportsEvent>, after: List<SportsEvent>) {
         val f = follows.value
         val alerts = settings.value.scoringAlerts
-        val picked = f.alertGames.mapTo(HashSet()) { it.eventId }
+        // Scoring Alerts off means no game pop-ups, including games picked one at a time.
+        val picked: Set<String> = if (alerts) f.alertGames.mapTo(HashSet()) { it.eventId } else emptySet()
         if (!alerts && picked.isEmpty()) return
         val old = before.associateBy { it.id }
         for (ev in after) {
@@ -2940,6 +2984,7 @@ class SportsRepository @Inject constructor(
                 else feeds.standingsRaw(Standings.espnUrl(league) ?: return@withContext null)
             }.getOrElse { e ->
                 Log.w(TAG, "Table for $leagueId failed: ${describe(e)}")
+                LiveTvLoadReport.add("Standings for $leagueId failed: ${describe(e)}")
                 // No connection: the last copy (it says how old it is on the page).
                 val old = runCatching { file.takeIf { it.exists() }?.readText() }.getOrNull()
                 val at = old?.substringBefore('\n')?.toLongOrNull() ?: return@withContext _standings.value[leagueId]

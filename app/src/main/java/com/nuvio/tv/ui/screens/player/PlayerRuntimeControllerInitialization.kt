@@ -3037,6 +3037,9 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
     val clickToFirstFrameMs = launchStartedAtElapsedMs
         ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }
         ?: -1L
+    // Shows in the debug report's recent log: time from the play request (OneTube: the OK press, which
+    // includes the stream lookup) to the first frame, and the part spent in the player itself.
+    Log.i("PlaybackStart", "first frame clickToFirstFrameMs=$clickToFirstFrameMs initToFirstFrameMs=$startupMs")
     val playbackSnapshot = playbackAnalyticsDiagnostics.snapshot(
         player = player,
         hasRenderedFirstFrame = true,

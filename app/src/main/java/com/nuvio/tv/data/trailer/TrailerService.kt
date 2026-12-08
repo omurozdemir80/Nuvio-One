@@ -330,6 +330,7 @@ class TrailerService(
         title: String?,
         year: String?
     ): TrailerPlaybackSource? {
+        TrailerTrace.log("trailer resolve ${youtubeUrl.takeLast(11)} title=${title ?: "-"} by ${TrailerTrace.caller()}")
         Log.d(TAG, "Attempting in-app YouTube extraction for ${summarizeUrl(youtubeUrl)}")
         val localSource = inAppYouTubeExtractor.extractPlaybackSource(youtubeUrl, maxHeight)
         if (localSource != null) {

@@ -244,13 +244,32 @@ class YouTubeViewModel @Inject constructor(
     // Declared before init: init calls selectTab, which reads this map.
     private val tabCache = mutableMapOf<YtTab, Pair<YtUiState, Long>>()
 
-    init {
+    // The engine and the first feed load wait for OneTube to open (ensureStarted), so app start-up
+    // doesn't pay for them. This view model is created with the app, for Continue Watching playback.
+    private var started = false
+
+    /** Starts the OneTube engine and loads the last tab. Called when the OneTube screen opens; safe to call again. */
+    fun ensureStarted() {
+        if (started) return
+        started = true
+        prepareEngine()
+        selectTab(YouTubeSettings.lastTab(context))
+    }
+
+    private var engineFlagsSet = false
+
+    /** Engine settings every lookup needs. Also run before the first lookup, so Continue Watching playback works without opening OneTube. */
+    private fun prepareEngine() {
+        if (engineFlagsSet) return
+        engineFlagsSet = true
         // Clear an old experiment flag: VLC's adaptive HLS path crashes on YouTube manifests.
         runCatching {
             service
             MediaServiceData.instance().setFormatEnabled(MediaServiceData.FORMATS_EXTENDED_HLS, false)
         }
-        selectTab(YouTubeSettings.lastTab(context))
+    }
+
+    init {
         YouTubeMpdServer.attach(context.cacheDir)
         // A killed process can leave sprite sheets behind; they are only useful while a
         // player is open, so sweep them before a new one starts.
@@ -356,6 +375,21 @@ class YouTubeViewModel @Inject constructor(
                 runCatching { service.refreshCacheIfNeeded() }
             }
             selectTab(current.tab)
+        }
+    }
+
+    /**
+     * OK on a tab: reloads that tab from YouTube now, dropping this app's saved copy and the engine's cached
+     * responses first, so new uploads and recommendations show without restarting the app.
+     */
+    fun refreshTab(tab: YtTab) {
+        tabCache.remove(tab)
+        lastFeedLoadedAt = 0L
+        viewModelScope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { service.refreshCacheIfNeeded() }
+            }
+            selectTab(tab)
         }
     }
 
@@ -1292,6 +1326,7 @@ class YouTubeViewModel @Inject constructor(
     }
 
     private fun lookupById(id: String, title: String, thumbnail: String?): Deferred<Result<YtPlayable>> {
+        prepareEngine()
         resolved[id]?.takeIf { it.isFresh }?.let { return CompletableDeferred(Result.success(it)) }
         return inflight.getOrPut(id) {
             viewModelScope.async(Dispatchers.IO) {
@@ -1352,6 +1387,7 @@ class YouTubeViewModel @Inject constructor(
         val contentId = YouTubeProgress.ID_PREFIX + videoId
         // A video is already loading: this click is the same request, so ignore it.
         if (!YouTubePlayGate.begin(contentId)) return
+        OneTubeStartTiming.pressed(videoId, "continue")
         if (durationMs > 0 && !startFromBeginning && positionMs > 0) {
             com.nuvio.tv.livetv.record.RecordingResume.save(context, contentId, positionMs, durationMs)
         } else if (startFromBeginning && durationMs > 0) {
@@ -1449,6 +1485,7 @@ class YouTubeViewModel @Inject constructor(
      */
     fun playNext(currentVideoId: String, onReady: (YtPlayable) -> Unit, onNone: () -> Unit) {
         Log.i(TAG, "playNext requested after=$currentVideoId")
+        OneTubeStartTiming.pressed(currentVideoId, "autoplay")
         viewModelScope.launch {
             // The one the card showed, if it was picked in time.
             val next = _upNext.value?.takeIf { upNextFor == currentVideoId } ?: pickNext(currentVideoId)
@@ -1481,6 +1518,7 @@ class YouTubeViewModel @Inject constructor(
      * from the history, so repeated presses keep walking back instead of bouncing between two.
      */
     fun playPrevious(currentVideoId: String, onReady: (YtPlayable) -> Unit, onNone: () -> Unit) {
+        OneTubeStartTiming.pressed(currentVideoId, "previous")
         history.removeAll { it.videoId == currentVideoId }
         var previous: YtItem? = null
         while (history.isNotEmpty()) {
@@ -1541,6 +1579,7 @@ class YouTubeViewModel @Inject constructor(
         // A second press while this video is already being looked up is the same request, not a new one.
         // Checking the marker rather than the cache also covers the gap before the lookup is launched.
         if (_resolving.value == id) return
+        OneTubeStartTiming.pressed(id, "page")
         // Drop a lookahead started for another card so this video isn't stuck behind it.
         if (prefetchLookupId != id) cancelPrefetchLookup()
         seedResume(item)

@@ -260,6 +260,14 @@ fun ThemeSettingsContent(
                         }
                     )
                 }
+                SettingsToggleRow(
+                    title = "Classic subtitle and audio menus",
+                    subtitle = "Use the full-screen subtitle and audio pickers from before the side menus",
+                    checked = uiState.legacyTrackMenus,
+                    onToggle = {
+                        viewModel.onEvent(ThemeSettingsEvent.ToggleLegacyTrackMenus(!uiState.legacyTrackMenus))
+                    }
+                )
             }
 
             SettingsGroupCard(

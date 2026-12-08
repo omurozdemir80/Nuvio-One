@@ -6,6 +6,22 @@ import java.util.Locale
 /** Country codes are identifiers; don't let the device's language rules rewrite them. */
 internal fun normalizeYouTubeContentRegion(region: String): String = region.trim().uppercase(Locale.ROOT)
 
+/** The buttons on the OneTube player's control bar. Each one can be switched off in OneTube settings. */
+enum class OneTubeControl(val label: String) {
+    RECOMMENDATIONS("Chapters and recommendations"),
+    PREVIOUS("Previous video"),
+    NEXT("Next video"),
+    SUBSCRIBE("Subscribe"),
+    LIKE("Like"),
+    DISLIKE("Dislike"),
+    COMMENTS("Comments"),
+    LOOP("Loop this video"),
+    CHAT("Live chat"),
+    CHANNEL("Channel"),
+    HIDE_CHANNEL("Hide this channel"),
+    SAVE_PLAYLIST("Save to playlist"),
+}
+
 /** Your YouTube choices, kept on this device. */
 object YouTubeSettings {
     private const val PREFS = "youtube_settings"
@@ -42,6 +58,7 @@ object YouTubeSettings {
     private const val KEY_CHAT_BACKGROUND = "chat_background_opacity"
     private const val KEY_PINNED_PLAYLISTS = "pinned_playlists"
     private const val KEY_CONTINUE_WATCHING_HOME = "continue_watching_home"
+    private const val KEY_HIDDEN_CONTROLS = "hidden_player_controls"
 
     // Changes that Home listens to, so its YouTube row follows this page without a restart.
     private val _homeRowChanges = kotlinx.coroutines.flow.MutableStateFlow(0)
@@ -54,6 +71,18 @@ object YouTubeSettings {
     fun setContinueWatchingOnHome(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_CONTINUE_WATCHING_HOME, on).apply()
         _homeRowChanges.value = _homeRowChanges.value + 1
+    }
+
+    /** The player buttons the viewer has switched off. Nothing here means every button shows. */
+    fun hiddenControls(context: Context): Set<OneTubeControl> {
+        val names = prefs(context).getStringSet(KEY_HIDDEN_CONTROLS, emptySet()).orEmpty()
+        return OneTubeControl.values().filter { it.name in names }.toSet()
+    }
+
+    fun setControlShown(context: Context, control: OneTubeControl, shown: Boolean) {
+        val names = hiddenControls(context).map { it.name }.toMutableSet()
+        if (shown) names.remove(control.name) else names.add(control.name)
+        prefs(context).edit().putStringSet(KEY_HIDDEN_CONTROLS, names).apply()
     }
 
     fun videoPreviews(context: Context) = prefs(context).getBoolean(KEY_VIDEO_PREVIEWS, true)

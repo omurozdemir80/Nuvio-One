@@ -135,8 +135,14 @@ class LiveTvRecorder @Inject constructor(
 
     /** Starts mirroring a new recording to the share; no-op unless it is an SMB destination. */
     private fun startMirror(storage: RecordingStorage.Choice, rec: LiveTvRecording, dir: File) {
-        if (!storage.isSmb) return
-        val config = SmbSettings.load(context) ?: return
+        if (!storage.isSmb) {
+            com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Recording \"${rec.title}\" saved on ${storage.label}, not the SMB share")
+            return
+        }
+        val config = SmbSettings.load(context) ?: run {
+            com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Recording \"${rec.title}\" chose the SMB share, but no share is set up: nothing will be uploaded")
+            return
+        }
         // Named after the show, so the folder reads as itself on a TV, a phone or a file manager.
         val mirror = SmbMirror(config, dir, RecordingMedia.showName(rec) + "/")
         mirrors[rec.id] = mirror

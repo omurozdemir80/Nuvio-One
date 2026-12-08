@@ -372,6 +372,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setSubtitleShadowEnabled(enabled)
     }
 
+    suspend fun setSubtitleOverrideFileColors(enabled: Boolean) {
+        playerSettingsDataStore.setSubtitleOverrideFileColors(enabled)
+    }
+
     suspend fun setSubtitleShadowOpacity(opacity: Int) {
         playerSettingsDataStore.setSubtitleShadowOpacity(opacity)
     }

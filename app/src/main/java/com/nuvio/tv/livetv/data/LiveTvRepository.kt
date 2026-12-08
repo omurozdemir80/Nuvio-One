@@ -144,8 +144,10 @@ class LiveTvRepository @Inject constructor(
             // The guides' channel lists used to be saved in a file of their own; they're in the
             // stored guide now.
             withContext(Dispatchers.IO) { runCatching { File(baseDir, "epg_channel_lists.bin").delete() } }
-            // Saved channels and guide first: reading them only uses the device's storage.
-            loadFromCache()
+            // Saved channels and guide first: reading them only uses the device's storage. When they
+            // are out of date this rebuilds them, so it runs as an automatic update: low priority,
+            // and paused while a movie or episode plays (see BackgroundWork.awaitIfAutomatic).
+            withContext(BackgroundWork.quietUpdate) { loadFromCache() }
             // The same add-on catalog saved twice (an old random id and the shared one): keep one.
             runCatching {
                 val n = prefs.collapseAddonDuplicates()
@@ -815,8 +817,8 @@ class LiveTvRepository @Inject constructor(
                 .first { it }
         }
 
+        outOfTheWay()
         for (pl in playlists) {
-            outOfTheWay()
             val file = playlistFile(pl.id)
             val stale = !file.exists() ||
                 now - file.lastModified() > settings.playlistRefreshHours.coerceAtLeast(1) * HOUR
@@ -2581,6 +2583,9 @@ class LiveTvRepository @Inject constructor(
      * of naming each playlist, so adding a playlist doesn't look like the others are loading again.
      */
     private suspend fun buildChannels(fixedMessage: String? = null) = withContext(BackgroundWork.cpu()) {
+        // An automatic read waits while a movie or episode plays (see BackgroundWork.awaitIfAutomatic).
+        BackgroundWork.awaitIfAutomatic()
+        val automaticRead = BackgroundWork.isAutomatic()
         val saved = reusable
         reusable = null
         val oldChannels = _channels.value.takeIf { it.isNotEmpty() } ?: saved?.channels.orEmpty()
@@ -2650,6 +2655,9 @@ class LiveTvRepository @Inject constructor(
                     M3uParser.read(reader, skipVod) { e ->
                         try {
                             parsedEntries++
+                            // A 50,000-channel playlist allocates a lot: pause between entries while
+                            // a movie or episode plays, rather than stalling its video.
+                            if (automaticRead && parsedEntries % 1000 == 0) BackgroundWork.holdWhileOnDemandPlayingBlocking()
                             if (!pl.isStalker && !pl.isAddon) {
                                 if (linkKind == PlaylistLinks.Kind.LIVE) liveLinks++ else {
                                     unmarkedLinks++
@@ -2730,6 +2738,8 @@ class LiveTvRepository @Inject constructor(
     private suspend fun buildPrograms(settings: LiveTvSettings, targets: List<EpgTarget>, forceRead: Boolean = false) {
         val t0 = System.currentTimeMillis()
         guideSkippedForMemory = false
+        // Automatic guide matching waits for the movie or episode to finish (see buildChannels).
+        BackgroundWork.awaitIfAutomatic()
         BackgroundWork.guideBuilding.value = true
         try { BackgroundWork.heavy { buildProgramsInner(settings, targets, forceRead) } } finally { BackgroundWork.guideBuilding.value = false }
         LIVE_REPORT.add("Guide matched and stored: ${_programs.value.size} channels in ${System.currentTimeMillis() - t0} ms")
@@ -2824,11 +2834,14 @@ class LiveTvRepository @Inject constructor(
 
         val byTvgId = HashMap<String, MutableList<LiveChannel>>()
         val byName = HashMap<String, MutableList<LiveChannel>>()
+        val automaticRead = BackgroundWork.isAutomatic()
+        var indexed = 0
         // No guide can use these indexes when this setup has no EPG sources.
         // Add-on lists with guide matching switched off: their channels only get listings that
         // were picked by hand (they have no guide ids, so name matching is all they'd get).
         val noNameMatch = nameMatchOff()
         if (targets.isNotEmpty()) channels.forEach { c ->
+            if (automaticRead && ++indexed % 2000 == 0) BackgroundWork.holdWhileOnDemandPlayingBlocking()
             if (c.key in overrides) return@forEach
             // An add-on channel's own id: its list's own guide (when it has one) lists it under that.
             val addonId = if (c.tvgId.isNullOrBlank()) AddonChannels.channelId(c.url) else null

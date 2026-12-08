@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
+import com.nuvio.tv.youtube.OneTubeControl
 import com.nuvio.tv.youtube.YouTubeContentRegion
 import com.nuvio.tv.youtube.YouTubeSettings
 import com.nuvio.tv.youtube.YtTab
@@ -82,6 +83,7 @@ internal fun YouTubeSettingsContent(
     var posterColumns by remember { mutableStateOf(YouTubeSettings.posterColumns(context)) }
     var clockOn by remember { mutableStateOf(YouTubeSettings.showClock(context)) }
     var continueWatchingHome by remember { mutableStateOf(YouTubeSettings.continueWatchingOnHome(context)) }
+    var hiddenControls by remember { mutableStateOf(YouTubeSettings.hiddenControls(context)) }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -161,6 +163,21 @@ internal fun YouTubeSettingsContent(
                     YouTubeSettings.setContinueWatchingOnHome(context, continueWatchingHome)
                 }
             )
+        }
+
+        SettingsGroupCard(title = "OneTube player buttons") {
+            OneTubeControl.values().forEach { control ->
+                val shown = control !in hiddenControls
+                SettingsToggleRow(
+                    title = control.label,
+                    subtitle = "Show this button on the OneTube player's control bar",
+                    checked = shown,
+                    onToggle = {
+                        YouTubeSettings.setControlShown(context, control, shown = !shown)
+                        hiddenControls = YouTubeSettings.hiddenControls(context)
+                    }
+                )
+            }
         }
 
         SettingsGroupCard(title = stringResource(R.string.onetube_settings_playback)) {

@@ -3,6 +3,7 @@ package com.nuvio.tv.livetv.record
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.nuvio.tv.livetv.model.LiveTvLoadReport
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import jcifs.CIFSContext
@@ -373,10 +374,12 @@ internal class SmbMirror(
         private set
     @Volatile var lastProblem: String? = null
         private set
+    private var lastLoggedProblem: String? = null
 
     fun start() {
         if (running) return
         running = true
+        LiveTvLoadReport.add("SMB mirror started on ${config.share}: ${localDir.name} to ${remoteDir}")
         thread = kotlin.concurrent.thread(name = "smb-mirror", isDaemon = true) {
             while (running) {
                 sync(final = false)
@@ -394,7 +397,12 @@ internal class SmbMirror(
     /** Uploads the last files, then removes media from the local staging folder. */
     fun finish(): Boolean {
         stop()
-        return sync(final = true)
+        val ok = sync(final = true)
+        LiveTvLoadReport.add(
+            "SMB mirror finished on ${config.share}: " + (if (ok) "everything uploaded" else "NOT everything uploaded (${lastProblem ?: "folder missing"})") +
+                "; ${uploaded.size} files, ${uploadedBytes / 1024 / 1024} MB on the share"
+        )
+        return ok
     }
 
     private fun sync(final: Boolean): Boolean = synchronized(syncLock) {
@@ -417,11 +425,19 @@ internal class SmbMirror(
                     SmbClient.upload(config, file, remoteDir + relative)
                     uploaded[relative] = stamp
                     uploadedBytes = uploaded.values.sumOf { it.first }
+                    if (lastProblem != null) LiveTvLoadReport.add("SMB uploads working again ($relative)")
                     lastProblem = null
+                    // The first file that gets through says the share is reachable (not one line per file).
+                    if (uploaded.size == 1) LiveTvLoadReport.add("SMB first upload ok: $relative (${file.length() / 1024} KB)")
                     onUploaded(uploadedBytes)
                 } catch (failure: Exception) {
                     ok = false
                     lastProblem = failure.message ?: failure.javaClass.simpleName
+                    // Retried every couple of seconds: say it once per distinct problem.
+                    if (lastProblem != lastLoggedProblem) {
+                        lastLoggedProblem = lastProblem
+                        LiveTvLoadReport.add("SMB upload failed for $relative: $lastProblem")
+                    }
                     onProblem(lastProblem.orEmpty())
                     break
                 }

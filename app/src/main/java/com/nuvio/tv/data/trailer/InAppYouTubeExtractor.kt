@@ -333,8 +333,12 @@ class InAppYouTubeExtractor internal constructor(
     suspend fun extractPlaybackSource(
         youtubeUrl: String,
         maxVideoHeight: Int = Int.MAX_VALUE
-    ): TrailerPlaybackSource? =
-        extract(youtubeUrl, singleUrl = false, maxVideoHeight = maxVideoHeight)
+    ): TrailerPlaybackSource? {
+        TrailerTrace.log("in-app extract ${youtubeUrl.takeLast(11)} by ${TrailerTrace.caller()}")
+        val source = extract(youtubeUrl, singleUrl = false, maxVideoHeight = maxVideoHeight)
+        TrailerTrace.log("in-app result ${youtubeUrl.takeLast(11)} found=${source != null}")
+        return source
+    }
 
     /**
      * Returns one URL that carries both video and audio, for players that take a single URL

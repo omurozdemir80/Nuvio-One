@@ -58,7 +58,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -164,7 +163,11 @@ fun YouTubeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // Coming back to OneTube from another tab should refresh it too, if it has gone stale.
-    LaunchedEffect(Unit) { viewModel.refreshIfStale() }
+    LaunchedEffect(Unit) {
+        // The engine and the first feed load start here, when OneTube opens, not at app start.
+        viewModel.ensureStarted()
+        viewModel.refreshIfStale()
+    }
     // Once a feed has loaded, warm its first video so the first click doesn't wait for a cold start.
     LaunchedEffect(state.tab, state.loading) {
         if (!state.loading) viewModel.prefetchFirstFeedVideo()
@@ -375,10 +378,6 @@ fun YouTubeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         if (!searchExpanded) {
-                            // Reloads this page now, with the newest uploads from the subscriptions.
-                            IconChip(Icons.Default.Refresh, stringResource(R.string.onetube_refresh)) {
-                                viewModel.refreshNow()
-                            }
                             IconChip(
                                 Icons.Default.Search,
                                 stringResource(R.string.onetube_search),
@@ -611,7 +610,8 @@ fun YouTubeScreen(
                                 ) {
                                     query = ""
                                     collapseSearch()
-                                    viewModel.selectTab(tab)
+                                    // OK on a tab reloads that tab from YouTube, instead of showing the saved copy.
+                                    viewModel.refreshTab(tab)
                                 }
                             }
                         }

@@ -33,6 +33,7 @@ class ThemeDataStore @Inject constructor(
     private val fontKey = stringPreferencesKey("selected_font")
     private val amoledModeKey = booleanPreferencesKey("amoled_mode")
     private val amoledSurfacesModeKey = booleanPreferencesKey("amoled_surfaces_mode")
+    private val legacyTrackMenusKey = booleanPreferencesKey("legacy_track_menus")
     private val settingsUiStyleKey = stringPreferencesKey("settings_ui_style")
 
     val themeSelection: Flow<ThemeSelection> = profileManager.activeProfileId.flatMapLatest { pid ->
@@ -64,6 +65,13 @@ class ThemeDataStore @Inject constructor(
     val amoledSurfacesMode: Flow<Boolean> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
             prefs[amoledSurfacesModeKey] ?: false
+        }
+    }
+
+    /** The older full-screen subtitle and audio pickers, instead of the side menus. */
+    val legacyTrackMenus: Flow<Boolean> = profileManager.activeProfileId.flatMapLatest { pid ->
+        factory.get(pid, FEATURE).data.map { prefs ->
+            prefs[legacyTrackMenusKey] ?: false
         }
     }
 
@@ -103,6 +111,12 @@ class ThemeDataStore @Inject constructor(
             if (!enabled) {
                 prefs[amoledSurfacesModeKey] = false
             }
+        }
+    }
+
+    suspend fun setLegacyTrackMenus(enabled: Boolean) {
+        store().edit { prefs ->
+            prefs[legacyTrackMenusKey] = enabled
         }
     }
 

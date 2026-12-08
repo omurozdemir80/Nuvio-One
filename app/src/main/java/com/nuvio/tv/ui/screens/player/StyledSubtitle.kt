@@ -109,7 +109,9 @@ internal fun StyledSubtitleText(
         )
         val textConstraints = Constraints(maxWidth = maxTextWidth)
         val textAlpha = Color(style.textColor).alpha
-        val fillText = text.mapColors { subtitleFileColor(it, style.fileColorBrightness, textAlpha) }
+        // With the override on, the chosen text colour replaces any colour the subtitle file set.
+        val fillText = if (style.overrideFileColors) text.mapColors { Color.Unspecified }
+        else text.mapColors { subtitleFileColor(it, style.fileColorBrightness, textAlpha) }
         val layout = measurer.measure(text = fillText, style = textStyle, constraints = textConstraints)
         val outlineLayout = if (text.spanStyles.any { it.item.color.isSpecified }) {
             measurer.measure(text = text.mapColors { Color.Unspecified }, style = textStyle, constraints = textConstraints)

@@ -45,6 +45,7 @@ class OneTubeTrailerFallback @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     suspend fun resolve(videoId: String): TrailerPlaybackSource? = withContext(Dispatchers.IO) {
+        TrailerTrace.log("OneTube fallback resolve $videoId by ${TrailerTrace.caller()}")
         val engine = runCatching { YouTubeAccountScopes.engine(context, AccountScope.ONETUBE) }
             .getOrElse {
                 Log.w(FALLBACK_TAG, "OneTube engine unavailable: ${it.javaClass.simpleName}")

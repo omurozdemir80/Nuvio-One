@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -94,7 +95,9 @@ internal fun AudioSelectionOverlay(
     onNightModeChange: (NightMode) -> Unit,
     onPersistAmplificationChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Classic: the whole screen, with the tracks on the left and the other audio settings on the right. */
+    fullScreen: Boolean = false
 ) {
     val tracksFocusRequester = remember { FocusRequester() }
     val delayMinusFocusRequester = remember { FocusRequester() }
@@ -181,8 +184,81 @@ internal fun AudioSelectionOverlay(
         // Side drawer, like the subtitle menu: a translucent panel on the right, video visible on the left.
         drawerEnd = true,
         overlayTint = Color.Black.copy(alpha = 0.08f),
-        contentPadding = PaddingValues(start = 160.dp, end = 8.dp, top = 24.dp, bottom = 24.dp)
+        contentPadding = if (fullScreen) PaddingValues(0.dp) else PaddingValues(start = 160.dp, end = 8.dp, top = 24.dp, bottom = 24.dp)
     ) {
+        if (fullScreen) {
+            // Classic full-screen audio: the tracks on the left, the other audio settings on the right.
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // About 20% opaque, so the video shows through behind the audio panel.
+                    .background(Color(0x33101014))
+                    .padding(NuvioTheme.spacing.md),
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                Column(modifier = Modifier.weight(0.4f).fillMaxHeight()) {
+                    Text(
+                        text = stringResource(R.string.audio_dialog_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm)
+                    )
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        AudioTracksContent(
+                            tracks = tracks,
+                            selectedIndex = selectedIndex,
+                            listState = listState,
+                            initialFocusRequester = tracksFocusRequester,
+                            rightFocusRequester = when {
+                                canDecreaseDelay -> delayMinusFocusRequester
+                                canIncreaseDelay -> delayPlusFocusRequester
+                                canDecreaseAmp -> ampMinusFocusRequester
+                                canIncreaseAmp -> ampPlusFocusRequester
+                                canDecreaseCenterMix -> centerMinusFocusRequester
+                                canIncreaseCenterMix -> centerPlusFocusRequester
+                                else -> persistFocusRequester
+                            },
+                            onTrackFocused = { lastFocusedAudioIndex = it },
+                            onTrackSelected = onTrackSelected
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(0.6f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    AudioControlsContent(
+                        audioDelayMs = audioDelayMs,
+                        audioAmplificationDb = audioAmplificationDb,
+                        isAmplificationAvailable = isAmplificationAvailable,
+                        centerMixLevelDb = centerMixLevelDb,
+                        isCenterMixAvailable = isCenterMixAvailable,
+                        nightMode = nightMode,
+                        isNightModeAvailable = isNightModeAvailable,
+                        persistAmplification = persistAmplification,
+                        delayMinusFocusRequester = delayMinusFocusRequester,
+                        delayPlusFocusRequester = delayPlusFocusRequester,
+                        ampMinusFocusRequester = ampMinusFocusRequester,
+                        ampPlusFocusRequester = ampPlusFocusRequester,
+                        centerMinusFocusRequester = centerMinusFocusRequester,
+                        centerPlusFocusRequester = centerPlusFocusRequester,
+                        nightModeFocusRequester = nightModeFocusRequester,
+                        persistFocusRequester = persistFocusRequester,
+                        leftFocusRequester = tracksFocusRequester,
+                        onAudioDelayChange = onAudioDelayChange,
+                        onAmplificationChange = { nextDb, focusTarget ->
+                            pendingControlFocusTarget = focusTarget
+                            onAmplificationChange(nextDb)
+                        },
+                        onCenterMixLevelChange = onCenterMixLevelChange,
+                        onNightModeChange = onNightModeChange,
+                        onPersistAmplificationChange = onPersistAmplificationChange
+                    )
+                }
+            }
+        } else {
         // A narrow, shorter liquid-glass card, the same look as the subtitle menu.
         Column(
             modifier = Modifier
@@ -256,6 +332,7 @@ internal fun AudioSelectionOverlay(
                     )
                 }
             }
+        }
         }
     }
 }
