@@ -961,6 +961,13 @@ class SportsRepository @Inject constructor(
                 }
             }
             val tFirst = System.currentTimeMillis()
+            // The other ~175 leagues' saved scores are read when the Sports page opens, or a few
+            // minutes after Home is drawn, not at start-up (that read took the CPU and memory Home needed).
+            while (viewers.value == 0 &&
+                !com.nuvio.tv.livetv.startup.AppSettled.settledFor(DEFERRED_READ_AFTER_HOME, DEFERRED_READ_FALLBACK)
+            ) {
+                withTimeoutOrNull(1_000) { viewers.first { it > 0 } }
+            }
             withContext(com.nuvio.tv.livetv.data.BackgroundWork.quiet) { runCatching { loadCache(skip = first) } }
             cacheLoaded.value = true
             LiveTvLoadReport.add(
@@ -3482,6 +3489,10 @@ class SportsRepository @Inject constructor(
         private const val MINUTE = 60_000L
         private const val HOUR = 60 * MINUTE
         private const val SUMMARY_CACHE_SIZE = 50
+        /** The rest of the saved scores (not the page's own): this long after Home is drawn… */
+        private const val DEFERRED_READ_AFTER_HOME = 180_000L
+        /** …or this long after the app started, when Home never shows. */
+        private const val DEFERRED_READ_FALLBACK = 240_000L
         /** Sports' first scores round: this long after Home is drawn… */
         private const val FIRST_ROUND_AFTER_HOME = 35_000L
         /** …or this long after the app started, when Home never shows. */

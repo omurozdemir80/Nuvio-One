@@ -722,6 +722,12 @@ enum class Dv7HandlingMode {
         }
     }
 }
+/**
+ * Master switch for the Anime 4K upscaler and line sharpen (ExoPlayer and libmpv). Off: the
+ * settings rows are hidden and the stored toggles are read as off. Set to true to bring it back.
+ */
+const val ANIME_4K_UPSCALER_ENABLED = false
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class PlayerSettingsDataStore @Inject constructor(
@@ -1225,8 +1231,8 @@ class PlayerSettingsDataStore @Inject constructor(
                 mpvHi10pGnextSoftwareFallbackEnabled =
                     prefs[mpvHi10pGnextSoftwareFallbackEnabledKey] ?: false,
                 mpvHardwareDecodeMode = parseMpvHardwareDecodeMode(prefs[mpvHardwareDecodeModeKey]),
-                mpvAnimeUpscalerEnabled = prefs[mpvAnimeUpscalerEnabledKey] ?: false,
-                mpvAnimeLineSharpenEnabled = prefs[mpvAnimeLineSharpenEnabledKey] ?: false,
+                mpvAnimeUpscalerEnabled = ANIME_4K_UPSCALER_ENABLED && (prefs[mpvAnimeUpscalerEnabledKey] ?: false),
+                mpvAnimeLineSharpenEnabled = ANIME_4K_UPSCALER_ENABLED && (prefs[mpvAnimeLineSharpenEnabledKey] ?: false),
                 frameRateMatchingMode = prefs[frameRateMatchingModeKey]?.let {
                     runCatching { FrameRateMatchingMode.valueOf(it) }.getOrNull()
                 } ?: if (prefs[frameRateMatchingKey] == true) FrameRateMatchingMode.START_STOP else FrameRateMatchingMode.OFF,

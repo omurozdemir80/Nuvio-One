@@ -474,7 +474,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 "displayHdr10=${result.displayHdr10} " +
                                 "displayHdr10Plus=${result.displayHdr10Plus} " +
                                 "codecDvheDtb=${result.codecSupportsDvheDtb} " +
+                                "codecDvheSt=${result.codecSupportsDvheSt} " +
                                 "bridgeReady=${result.bridgeReady} " +
+                                "manufacturer=${android.os.Build.MANUFACTURER} " +
+                                "model=${android.os.Build.MODEL} " +
                                 "api=${result.apiLevel} " +
                                 "host=${diagnosticHost}"
                     )

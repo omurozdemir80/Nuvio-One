@@ -462,8 +462,18 @@ internal fun HomeViewModel.loadCatalogPipeline(
 ) {
     val loadJob = viewModelScope.launch {
         var hasCountedCompletion = false
-        catalogLoadSemaphore.withPermit {
-            if (generation != catalogLoadGeneration) return@withPermit
+        // The permit covers only the network fetch: it's released as soon as the response is in, so the
+        // next catalog's request runs while this one's rows are drawn. The queue keeps the addon order.
+        catalogLoadSemaphore.acquire()
+        var permitHeld = true
+        val releasePermit = {
+            if (permitHeld) {
+                permitHeld = false
+                catalogLoadSemaphore.release()
+            }
+        }
+        try {
+            if (generation != catalogLoadGeneration) return@launch
             Log.w(
                 HomeViewModel.TAG,
                 "HomeDiag start addon=${addon.id} name=${addon.name} type=${catalog.apiType} catalog=${catalog.id} base=${addon.baseUrl.take(120)}"
@@ -485,6 +495,8 @@ internal fun HomeViewModel.loadCatalogPipeline(
                 skipStep = skipStep,
                 supportsSkip = supportsSkip
             ).collect { result ->
+                // The response is in (or failed): the next catalog may start its request now.
+                if (result !is NetworkResult.Loading) releasePermit()
                 if (generation != catalogLoadGeneration) return@collect
                 when (result) {
                     is NetworkResult.Success -> {
@@ -565,6 +577,8 @@ internal fun HomeViewModel.loadCatalogPipeline(
                     }
                 }
             }
+        } finally {
+            releasePermit()
         }
     }
     registerCatalogLoadJob(loadJob)
@@ -1285,7 +1299,13 @@ internal fun HomeViewModel.refreshVisibleCatalogsPipeline(requestedByUser: Boole
  */
 internal fun HomeViewModel.observeCurioHomePipeline() {
     val picks = curioHomePicks ?: return
-    picks.start(viewModelScope)
+    // Curio's rows are ranked after Home has drawn and settled, not while its catalogs are still
+    // loading: each catalog that arrives restarted a full ranking pass, on a slow box that made Home stutter.
+    viewModelScope.launch {
+        com.nuvio.tv.livetv.startup.AppSettled.awaitDrawn(maxWaitMs = 30_000)
+        kotlinx.coroutines.delay(10_000)
+        picks.start(viewModelScope)
+    }
     viewModelScope.launch {
         picks.homeRowKeys.collectLatest {
             rebuildCatalogOrder(addonsCache)
