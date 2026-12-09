@@ -229,7 +229,7 @@ internal object PlayerPlaybackNetworking {
         val httpFactory = OkHttpDataSource.Factory(com.nuvio.vpn.android.VpnHttpClient.wrap(client)).apply {
             setDefaultRequestProperties(requestHeaders)
             if (requestHeaders.none { it.key.equals("User-Agent", ignoreCase = true) }) {
-                setUserAgent(PlayerMediaSourceFactory.DEFAULT_USER_AGENT)
+                setUserAgent(BROWSER_USER_AGENT)
             }
         }
         return LoggingDataSourceFactory(httpFactory, "HTTP")
@@ -256,7 +256,7 @@ internal object PlayerPlaybackNetworking {
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             requestMethod = method
-            setRequestProperty("User-Agent", headers["User-Agent"] ?: PlayerMediaSourceFactory.DEFAULT_USER_AGENT)
+            setRequestProperty("User-Agent", headers["User-Agent"] ?: BROWSER_USER_AGENT)
             headers.forEach { (key, value) ->
                 if (key.equals("Range", ignoreCase = true)) return@forEach
                 if (key.equals("User-Agent", ignoreCase = true)) return@forEach
