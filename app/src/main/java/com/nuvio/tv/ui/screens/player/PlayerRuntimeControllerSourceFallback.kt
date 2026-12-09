@@ -1,6 +1,9 @@
 package com.nuvio.tv.ui.screens.player
 
 import android.util.Log
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import com.nuvio.tv.R
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
@@ -68,19 +71,92 @@ internal fun PlayerRuntimeController.showErrorUnlessSourceFallback(errorMessage:
     }
 }
 
+/** True for startup failures that mean the link itself is dead, not a transient player problem. */
+private fun isDeadLinkClassError(error: PlaybackException?, errorMessage: String): Boolean {
+    if (error != null) {
+        var t: Throwable? = error
+        while (t != null) {
+            if (t is HttpDataSource.InvalidResponseCodeException &&
+                t.responseCode in setOf(401, 403, 404, 410, 429)
+            ) return true
+            if (t is UnrecognizedInputFormatException) return true
+            t = t.cause
+        }
+        if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return true
+    }
+    return errorMessage.contains("HTTP 401") || errorMessage.contains("HTTP 403") ||
+        errorMessage.contains("HTTP 404") || errorMessage.contains("HTTP 410") ||
+        errorMessage.contains("HTTP 429") ||
+        errorMessage.contains("ERROR_CODE_IO_BAD_HTTP_STATUS")
+}
+
+private fun Throwable.causeChainHasUnrecognizedFormat(): Boolean {
+    var t: Throwable? = this
+    while (t != null) {
+        if (t is UnrecognizedInputFormatException) return true
+        t = t.cause
+    }
+    return false
+}
+
+/** HTTP codes that mean the link will not work later either, so it belongs on the bad-link list. */
+private fun permanentDeadResponseCode(error: PlaybackException?): Int? {
+    var t: Throwable? = error
+    while (t != null) {
+        if (t is HttpDataSource.InvalidResponseCodeException &&
+            t.responseCode in setOf(401, 403, 404, 410)
+        ) return t.responseCode
+        t = t.cause
+    }
+    return null
+}
+
 /**
  * When the auto-selected source fails before playback starts, quietly plays the next source that
- * auto source selection would pick, up to the configured number of further sources. It never
- * applies to a source the user picked, and it excludes the engine switch on error.
+ * auto source selection would pick, up to the configured number of further sources. A source the
+ * user picked by hand only falls back when it is provably dead (HTTP 4xx / not-a-video response),
+ * and such links are then remembered as bad so lists and Play best skip them next time.
  *
  * Returns `true` when a fallback was started and the error must not be shown yet.
  */
-internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(errorMessage: String): Boolean {
+internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(
+    errorMessage: String,
+    error: PlaybackException? = null,
+): Boolean {
     if (sourceFallbackJob?.isActive == true) return true
-    if (!streamAutoPlayFallbackActive || autoSwitchInternalPlayerOnErrorEnabled) return false
     if (hasRenderedFirstFrame) return false
     val failedUrl = currentStreamUrl
-    if (failedUrl.isBlank() || failedUrl != autoSelectedSourceUrl) return false
+    if (failedUrl.isBlank()) return false
+    val isAutoSelected = failedUrl == autoSelectedSourceUrl
+    val deadClass = isDeadLinkClassError(error, errorMessage)
+    if (!isAutoSelected && !deadClass) return false
+    if (!deadClass && !streamAutoPlayFallbackActive) return false
+    // Engine switching keeps precedence for auto-selected sources; a dead manual pick has no engine to blame.
+    if (autoSwitchInternalPlayerOnErrorEnabled && isAutoSelected) return false
+    if (deadClass) {
+        val permanentCode = permanentDeadResponseCode(error)
+        val unrecognized = error?.causeChainHasUnrecognizedFormat() == true
+        if (permanentCode != null || unrecognized) {
+            val keys = (listOfNotNull(
+                currentAddonName?.let { com.nuvio.tv.data.local.BadStreamLinks.keyForUrl(it, failedUrl) }
+            ) + com.nuvio.tv.core.player.PlaybackLinkCheck.lastArmedKeys()).distinct()
+            if (keys.isNotEmpty()) {
+                Log.i(PlayerRuntimeController.TAG, "Marking dead link after startup failure keys=${keys.size}")
+                com.nuvio.tv.data.local.BadStreamLinks.markKeys(keys)
+                _uiState.update { s ->
+                    s.copy(
+                        sourceAllStreams = s.sourceAllStreams.filterNot {
+                            com.nuvio.tv.data.local.BadStreamLinks.isBad(it)
+                        },
+                        sourceFilteredStreams = s.sourceFilteredStreams.filterNot {
+                            com.nuvio.tv.data.local.BadStreamLinks.isBad(it)
+                        }
+                    )
+                }
+                streamCacheKey?.let { key -> scope.launch { streamLinkCacheDataStore.remove(key) } }
+            }
+        }
+    }
     if (sourceFallbackAttempts >= streamAutoPlayFallbackMaxSources) {
         // The last source tried was saved for reuse when it started playing, but it failed.
         streamCacheKey?.let { key -> scope.launch { streamLinkCacheDataStore.remove(key) } }

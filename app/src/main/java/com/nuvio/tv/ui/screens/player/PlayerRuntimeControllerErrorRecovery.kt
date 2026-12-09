@@ -616,7 +616,7 @@ internal fun PlayerRuntimeController.tryParsingErrorProbeFallback(
             if (tryRefreshExpiredLinkAfterError(detailedError)) {
                 return@launch
             }
-            if (tryFallbackToNextSourceAfterError(detailedError)) {
+            if (tryFallbackToNextSourceAfterError(detailedError, error)) {
                 return@launch
             }
             if (maybeAutoSwitchInternalPlayerOnStartupError(detailedError = detailedError, allowEngineFailover = allowEngineFailover)) {
