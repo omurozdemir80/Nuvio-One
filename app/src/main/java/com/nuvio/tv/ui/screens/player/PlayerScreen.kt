@@ -3960,6 +3960,7 @@ private fun PlayerControlsOverlay(
                         ControlButton(
                             icon = Icons.Default.ClosedCaption,
                             iconPainter = customSubtitlePainter,
+                            tooltipAlignEnd = true,
                             contentDescription = stringResource(R.string.cd_subtitles),
                             onClick = onShowSubtitleDialog,
                             focusRequester = if (rightmostControl == PlayerControlButton.SUBTITLES) rightmostControlFocusRequester else null,
@@ -3973,6 +3974,7 @@ private fun PlayerControlsOverlay(
                         ControlButton(
                             icon = Icons.AutoMirrored.Filled.VolumeUp,
                             iconPainter = customAudioPainter,
+                            tooltipAlignEnd = true,
                             contentDescription = stringResource(R.string.cd_audio_tracks),
                             onClick = onShowAudioDialog,
                             focusRequester = if (rightmostControl == PlayerControlButton.AUDIO) rightmostControlFocusRequester else null,
@@ -4240,7 +4242,9 @@ private fun ControlButton(
     onFocused: (() -> Unit)? = null,
     contentColor: Color = Color.White,
     /** A picture to show in place of the icon, drawn as a circle and not tinted. */
-    avatarUrl: String? = null
+    avatarUrl: String? = null,
+    /** Right-end buttons: anchor the focus label to the right edge so it stays on screen. */
+    tooltipAlignEnd: Boolean = false
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -4387,7 +4391,7 @@ private fun ControlButton(
             fontSize = 13.sp,
             maxLines = 1,
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .align(if (tooltipAlignEnd) Alignment.TopEnd else Alignment.TopCenter)
                 .offset(y = (-34).dp)
                 .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
                 .padding(horizontal = 10.dp, vertical = 5.dp)
