@@ -256,18 +256,22 @@ internal fun PlayerRuntimeController.loadSourceStreams(forceRefresh: Boolean) {
         ).collect { result ->
             when (result) {
                 is NetworkResult.Success -> {
-                    val addonStreams = StreamAutoPlaySelector.orderAddonStreams(result.data, installedAddonOrder, preferredServerNames)
-                    val allStreams = addonStreams.flatMap { it.streams }
-                    val availableAddons = addonStreams.map { it.addonName }
-                    _uiState.update {
+                    // Heavy list work (ordering, merging, badge preserving, filtering) runs off the
+                    // main thread: addons emit in bursts and doing this per emission on the UI thread
+                    // froze remote focus for seconds on slower TVs. Only the state copy stays here.
+                    val processed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        val addonStreams = StreamAutoPlaySelector.orderAddonStreams(result.data, installedAddonOrder, preferredServerNames)
+                        val allStreams = addonStreams.flatMap { it.streams }
+                        val availableAddons = addonStreams.map { it.addonName }
+                        val snapshot = _uiState.value
                         // On resume, merge fresh results with any previously cached streams
-                        val mergedAllStreams = if (isResume && it.sourceAllStreams.isNotEmpty()) {
-                            mergeSourceStreams(it.sourceAllStreams, allStreams)
+                        val mergedAllStreams = if (isResume && snapshot.sourceAllStreams.isNotEmpty()) {
+                            mergeSourceStreams(snapshot.sourceAllStreams, allStreams)
                         } else {
                             allStreams
                         }
                         // Preserve badges already computed by prior badge jobs
-                        val existingBadged = it.sourceAllStreams
+                        val existingBadged = snapshot.sourceAllStreams
                             .filter { s -> s.badges.isNotEmpty() }
                             .associateBy { s -> s.sourceBadgeMergeKey() }
                         val badgePreserved = if (existingBadged.isEmpty()) {
@@ -278,38 +282,48 @@ internal fun PlayerRuntimeController.loadSourceStreams(forceRefresh: Boolean) {
                                 if (existing != null && s.badges.isEmpty()) s.copy(badges = existing.badges) else s
                             }
                         }
-                        val mergedAvailableAddons = if (isResume && it.sourceAvailableAddons.isNotEmpty()) {
-                            (it.sourceAvailableAddons + availableAddons).distinct()
+                        val mergedAvailableAddons = if (isResume && snapshot.sourceAvailableAddons.isNotEmpty()) {
+                            (snapshot.sourceAvailableAddons + availableAddons).distinct()
                         } else {
                             availableAddons
                         }
-                        val selectedAddon = it.sourceSelectedAddonFilter
+                        val selectedAddon = snapshot.sourceSelectedAddonFilter
                         val filteredStreams = if (selectedAddon == null) {
                             badgePreserved
                         } else {
                             badgePreserved.filter { stream -> stream.addonName == selectedAddon }
                         }
-                        sourceFilterFullList = filteredStreams
                         val paginatedStreams = if (filteredStreams.size > SOURCE_FILTER_PAGE_SIZE) {
                             filteredStreams.subList(0, SOURCE_FILTER_PAGE_SIZE)
                         } else {
                             filteredStreams
                         }
+                        ProcessedSourceEmission(
+                            allStreams = allStreams,
+                            badgePreserved = badgePreserved,
+                            paginatedStreams = paginatedStreams,
+                            filteredStreams = filteredStreams,
+                            availableAddons = mergedAvailableAddons,
+                            chips = mergeSourceChipStatuses(
+                                existing = snapshot.sourceChips,
+                                succeededNames = addonStreams.map { group -> group.addonName }
+                            )
+                        )
+                    }
+                    sourceFilterFullList = processed.filteredStreams
+                    _uiState.update {
                         it.copy(
                             isLoadingSourceStreams = true,
-                            sourceAllStreams = badgePreserved,
-                            sourceFilteredStreams = paginatedStreams,
-                            sourceAvailableAddons = mergedAvailableAddons,
-                            sourceChips = mergeSourceChipStatuses(
-                                existing = it.sourceChips,
-                                succeededNames = addonStreams.map { group -> group.addonName }
-                            ),
+                            sourceAllStreams = processed.badgePreserved,
+                            sourceFilteredStreams = processed.paginatedStreams,
+                            sourceAvailableAddons = processed.availableAddons,
+                            sourceChips = processed.chips,
                             sourceStreamsError = null
                         )
                     }
                     launchSourceDebridPreparationIfNeeded(
                         launched = debridPreparationLaunched,
-                        streams = allStreams,
+                        streams = processed.allStreams,
                         season = seasonArg,
                         episode = episodeArg,
                         installedAddonNames = installedAddonNames,
@@ -336,6 +350,16 @@ internal fun PlayerRuntimeController.loadSourceStreams(forceRefresh: Boolean) {
         markRemainingSourceChipsAsError()
     }
 }
+
+/** One source-search emission after off-main-thread processing, ready to copy into UI state. */
+private data class ProcessedSourceEmission(
+    val allStreams: List<Stream>,
+    val badgePreserved: List<Stream>,
+    val paginatedStreams: List<Stream>,
+    val filteredStreams: List<Stream>,
+    val availableAddons: List<String>,
+    val chips: List<com.nuvio.tv.ui.components.SourceChipItem>,
+)
 
 /**
  * Merge fresh stream results with previously cached streams.
