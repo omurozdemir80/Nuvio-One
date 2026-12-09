@@ -204,6 +204,8 @@ data class PlayerUiState(
     // Stream sources side panel (for switching streams during playback)
     /** The link that is playing stopped like a placeholder: the card offers the next best source. */
     val deadLinkCardVisible: Boolean = false,
+    /** Background search found a clearly better source than the one playing (see BackgroundSourceHunter). */
+    val betterSourceHint: BetterSourceHint? = null,
     val showSourcesPanel: Boolean = false,
     val isLoadingSourceStreams: Boolean = false,
     val sourceStreamsError: String? = null,

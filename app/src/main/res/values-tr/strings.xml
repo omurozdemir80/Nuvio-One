@@ -2881,6 +2881,8 @@
     <string name="cd_play">Oynat</string>
     <string name="cd_pause">Duraklat</string>
     <string name="cd_video_quality">Video kalitesi</string>
+    <string name="better_source_title">Daha iyi kaynak bulundu</string>
+    <string name="better_source_hint">Geçmek için Kaynaklar düğmesine basın</string>
     <string name="cd_subtitles">Altyazılar</string>
     <string name="cd_audio_tracks">Ses parçaları</string>
     <string name="cd_sources">Kaynaklar</string>

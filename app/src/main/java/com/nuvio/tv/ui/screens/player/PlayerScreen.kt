@@ -1734,6 +1734,38 @@ fun PlayerScreen(
                 .zIndex(2.1f)
         )
 
+        // Better-source hint: background search found a clearly better link. Passive card,
+        // never takes focus; the Sources button carries a dot while this is showing.
+        uiState.betterSourceHint?.takeIf { !uiState.showSourcesPanel && uiState.error == null }?.let { hint ->
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 26.dp, bottom = if (uiState.showControls) 122.dp else 30.dp)
+                    .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .zIndex(2.05f)
+            ) {
+                Text(
+                    text = stringResource(R.string.better_source_title),
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${hint.summary} · ${hint.addonName}",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    maxLines = 1
+                )
+                Text(
+                    text = stringResource(R.string.better_source_hint),
+                    color = Color(0xFFFFD166),
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+        }
+
         // Error state
         if (uiState.error != null) {
             ErrorOverlay(
@@ -3788,6 +3820,7 @@ private fun PlayerControlsOverlay(
                                     ControlButton(
                                         icon = Icons.Default.SwapHoriz,
                                         iconPainter = customSourcePainter,
+                                        showBadgeDot = uiState.betterSourceHint != null,
                                         contentDescription = stringResource(R.string.cd_sources),
                                         onClick = onShowSourcesPanel,
                                         upFocusRequester = progressUpTarget,
@@ -4244,7 +4277,9 @@ private fun ControlButton(
     /** A picture to show in place of the icon, drawn as a circle and not tinted. */
     avatarUrl: String? = null,
     /** Right-end buttons: anchor the focus label to the right edge so it stays on screen. */
-    tooltipAlignEnd: Boolean = false
+    tooltipAlignEnd: Boolean = false,
+    /** Small accent dot in the corner (e.g. a better source is waiting in Sources). */
+    showBadgeDot: Boolean = false
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -4382,6 +4417,15 @@ private fun ControlButton(
                 modifier = Modifier.size(28.dp)
             )
         }
+    }
+    if (showBadgeDot) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 3.dp, y = 3.dp)
+                .size(10.dp)
+                .background(Color(0xFFFF4D6A), CircleShape)
+        )
     }
     // Focus label: names the button while the remote rests on it (e.g. "Download", "Subtitles").
     if (isFocused && contentDescription.isNotBlank()) {

@@ -617,6 +617,10 @@ class PlayerRuntimeController(
     internal var autoSwitchInternalPlayerOnErrorEnabled: Boolean = false
     /** Set when libmpv.so fails to load (UnsatisfiedLinkError): MPV is unusable on this device. */
     internal var mpvNativeLoadFailed: Boolean = false
+    internal var betterSourceHintJob: kotlinx.coroutines.Job? = null
+    internal var betterSourceHintVideoKey: String? = null
+    internal var betterSourceHintCount: Int = 0
+    internal var betterSourceHintLastShownMs: Long = 0L
     internal var startupEngineFailoverTriggered: Boolean = false
     internal var runtimeInternalPlayerEngineOverride: InternalPlayerEngine? = null
     internal var resolvedAutoPlayerEngine: InternalPlayerEngine? = null

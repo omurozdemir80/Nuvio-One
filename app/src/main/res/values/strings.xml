@@ -2905,6 +2905,8 @@
     <string name="cd_play">Play</string>
     <string name="cd_pause">Pause</string>
     <string name="cd_video_quality">Video quality</string>
+    <string name="better_source_title">Better source found</string>
+    <string name="better_source_hint">Press Sources to switch</string>
     <string name="cd_subtitles">Subtitles</string>
     <string name="cd_audio_tracks">Audio tracks</string>
     <string name="cd_sources">Sources</string>

@@ -140,6 +140,7 @@ private fun Stream.isReadyForDebridPreparation(): Boolean =
         (isDirectDebrid() || (needsLocalDebridResolve() && debridCacheStatus?.state == StreamDebridCacheState.CACHED))
 
 internal fun PlayerRuntimeController.showSourcesPanel() {
+    clearBetterSourceHint()
     _uiState.update {
         it.copy(
             showSourcesPanel = true,
@@ -303,6 +304,8 @@ internal fun PlayerRuntimeController.loadSourceStreams(forceRefresh: Boolean) {
                         } else {
                             filteredStreams
                         }
+                        // Background hint check runs here, off the main thread (see BackgroundSourceHunter).
+                        evaluateBetterSourceCandidate(badgePreserved)
                         ProcessedSourceEmission(
                             allStreams = allStreams,
                             badgePreserved = badgePreserved,
@@ -951,6 +954,7 @@ internal fun PlayerRuntimeController.switchToSourceStream(
     com.nuvio.tv.core.player.PlaybackLinkCheck.armKeys(keys, null)
     // A new link replaces the one the dead-link card was about.
     dismissDeadLinkCard()
+    clearBetterSourceHint()
     if (openExternalStreamInBrowser(stream = stream, fromEpisodePanel = false)) {
         return
     }
