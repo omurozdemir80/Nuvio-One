@@ -3642,8 +3642,9 @@ private fun PlayerControlsOverlay(
             }
 
             // Left from Play wraps to the rightmost control, and Right from the rightmost control wraps back to Play.
-            val subtitleButtonShown = (uiState.subtitleTracks.isNotEmpty() || uiState.addonSubtitles.isNotEmpty()) &&
-                PlayerControlButton.SUBTITLES !in hiddenControls
+            // Subtitles button is always shown (unless hidden in settings): the subtitle
+            // dialog also lists addon subtitles, which may load after the button renders.
+            val subtitleButtonShown = PlayerControlButton.SUBTITLES !in hiddenControls
             val audioButtonShown = uiState.audioTracks.isNotEmpty() && PlayerControlButton.AUDIO !in hiddenControls
             val moreButtonShown = PlayerControlButton.MORE !in hiddenControls && !showYouTubeButton
             val rightmostControl: PlayerControlButton? = when {
@@ -3759,7 +3760,7 @@ private fun PlayerControlsOverlay(
                                 if (uiState.videoQualities.isNotEmpty() && !isLivePlayback && PlayerControlButton.QUALITY !in hiddenControls) {
                                     ControlButton(
                                         icon = Icons.Default.HighQuality,
-                                        contentDescription = "Video quality",
+                                        contentDescription = stringResource(R.string.cd_video_quality),
                                         onClick = onShowQualityDialog,
                                         upFocusRequester = progressUpTarget,
                                         onDownKey = onMainDown,
@@ -3955,9 +3956,7 @@ private fun PlayerControlsOverlay(
                     horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if ((uiState.subtitleTracks.isNotEmpty() || uiState.addonSubtitles.isNotEmpty()) &&
-                        PlayerControlButton.SUBTITLES !in hiddenControls
-                    ) {
+                    if (PlayerControlButton.SUBTITLES !in hiddenControls) {
                         ControlButton(
                             icon = Icons.Default.ClosedCaption,
                             iconPainter = customSubtitlePainter,
@@ -4248,6 +4247,7 @@ private fun ControlButton(
     var longPressJob by remember { mutableStateOf<Job?>(null) }
     var longPressFired by remember { mutableStateOf(false) }
 
+    Box {
     IconButton(
         onClick = onClick,
         enabled = enabled,
@@ -4378,6 +4378,21 @@ private fun ControlButton(
                 modifier = Modifier.size(28.dp)
             )
         }
+    }
+    // Focus label: names the button while the remote rests on it (e.g. "Download", "Subtitles").
+    if (isFocused && contentDescription.isNotBlank()) {
+        Text(
+            text = contentDescription,
+            color = Color.White,
+            fontSize = 13.sp,
+            maxLines = 1,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = (-34).dp)
+                .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
     }
 }
 
