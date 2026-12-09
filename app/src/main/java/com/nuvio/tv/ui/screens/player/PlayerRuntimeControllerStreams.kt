@@ -42,6 +42,9 @@ internal fun PlayerRuntimeController.scheduleSourceBadgeApplication() {
     val newAddons = state.sourceAvailableAddons.filter { it !in sourceBadgedAddonNames }
     if (newAddons.isEmpty()) return
 
+    // Cancel any in-flight badge pass: this runs on every search emission, and stacking
+    // passes each copying the whole list every few streams froze the panel on slower TVs.
+    sourceBadgeJob?.cancel()
     sourceBadgeJob = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
         val allNewStreams = newAddons.flatMap { addonName ->
             _uiState.value.sourceAllStreams.filter { it.addonName == addonName }
@@ -50,7 +53,7 @@ internal fun PlayerRuntimeController.scheduleSourceBadgeApplication() {
             sourceBadgedAddonNames = sourceBadgedAddonNames + newAddons.toSet()
             return@launch
         }
-        val chunks = allNewStreams.chunked(5)
+        val chunks = allNewStreams.chunked(25)
         for (chunk in chunks) {
             val chunkGroup = com.nuvio.tv.domain.model.AddonStreams(addonName = "", addonLogo = null, streams = chunk)
             val badgedChunk = streamBadgePresentation.apply(listOf(chunkGroup))
@@ -73,6 +76,8 @@ internal fun PlayerRuntimeController.scheduleSourceBadgeApplication() {
             }
             val coveredAddons = chunk.map { it.addonName }.toSet()
             sourceBadgedAddonNames = sourceBadgedAddonNames + coveredAddons
+            // Spread the remaining chunks out so UI updates don't arrive in a burst.
+            if (chunks.size > 1) kotlinx.coroutines.delay(120)
         }
     }
 }
