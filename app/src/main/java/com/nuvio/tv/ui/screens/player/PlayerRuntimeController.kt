@@ -621,6 +621,7 @@ class PlayerRuntimeController(
     internal var betterSourceHintVideoKey: String? = null
     internal var betterSourceHintCount: Int = 0
     internal var betterSourceHintLastShownMs: Long = 0L
+    internal var betterSourceMissingLogged: Boolean = false
     internal var startupEngineFailoverTriggered: Boolean = false
     internal var runtimeInternalPlayerEngineOverride: InternalPlayerEngine? = null
     internal var resolvedAutoPlayerEngine: InternalPlayerEngine? = null

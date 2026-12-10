@@ -356,6 +356,10 @@ internal fun PlayerRuntimeController.loadSourceStreams(forceRefresh: Boolean) {
         sourceStreamsFetchCompleted = true
         _uiState.update { it.copy(isLoadingSourceStreams = false) }
         markRemainingSourceChipsAsError()
+        // Search finished: one last better-source check against the complete pool.
+        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            evaluateBetterSourceCandidate(_uiState.value.sourceAllStreams)
+        }
     }
 }
 

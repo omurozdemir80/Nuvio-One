@@ -42,6 +42,7 @@ internal fun PlayerRuntimeController.evaluateBetterSourceCandidate(pool: List<St
         betterSourceHintVideoKey = videoKey
         betterSourceHintCount = 0
         betterSourceHintLastShownMs = 0L
+        betterSourceMissingLogged = false
     }
     if (betterSourceHintCount >= BETTER_SOURCE_MAX_PER_TITLE) return
     val now = System.currentTimeMillis()
@@ -52,7 +53,13 @@ internal fun PlayerRuntimeController.evaluateBetterSourceCandidate(pool: List<St
         stream.getStreamUrl() == failedUrl ||
             (currentHash != null && stream.addonName == currentAddonName &&
                 stream.getEffectiveInfoHash().equals(currentHash, ignoreCase = true))
-    } ?: return // Playing link isn't in the pool (resume cache): scoring a baseline would be guessing.
+    } ?: run {
+        if (!betterSourceMissingLogged) {
+            betterSourceMissingLogged = true
+            Log.d(PlayerRuntimeController.TAG, "Better-source check skipped: playing link not in pool")
+        }
+        return
+    }
 
     val rules = QualityRules.DEFAULT
     val currentFacts = DirectDebridStreamFilter.factsFor(current, rules)

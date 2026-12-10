@@ -1697,6 +1697,12 @@ internal fun PlayerRuntimeController.initializePlayer(
                     override fun onRenderedFirstFrame() {
                         val isFirstFrame = !hasRenderedFirstFrame  // capture BEFORE flipping
                         hasRenderedFirstFrame = true
+                        if (isFirstFrame) {
+                            // Search may have finished before the first frame: check the pool now.
+                            scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                                evaluateBetterSourceCandidate(_uiState.value.sourceAllStreams)
+                            }
+                        }
                         mediaSourceFactory.unlockStartupPrefetch()
                         if (isFirstFrame && _uiState.value.postPlayDismissedForCurrentEpisode) {
                             _uiState.update { it.copy(postPlayDismissedForCurrentEpisode = false) }
