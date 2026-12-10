@@ -73,4 +73,42 @@ class ForkDnsLookupTest {
         val resolver = lookup(DnsChoice.CLOUDFLARE, cache = listOf(address), systemDns = system { throw AssertionError("Unexpected system lookup") })
         assertEquals(listOf(address), resolver.lookup("provider.example"))
     }
+
+    private val sinkhole = InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))
+    private val real = InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))
+
+    @Test fun `sinkholed provider answer retries public services`() {
+        val reports = ArrayList<DnsChoice?>()
+        val resolver = lookup(
+            systemDns = system { listOf(sinkhole) },
+            resolve = { services, host ->
+                assertEquals(listOf(DnsChoice.CLOUDFLARE, DnsChoice.GOOGLE), services)
+                assertEquals("provider.example", host)
+                DnsFallbackAnswer(DnsChoice.CLOUDFLARE, listOf(real), 60L)
+            },
+            report = { _, service -> reports += service }
+        )
+        assertEquals(listOf(real), resolver.lookup("provider.example"))
+        assertEquals(listOf(DnsChoice.CLOUDFLARE), reports)
+    }
+
+    @Test fun `sinkhole answers are only retried for provider hosts`() {
+        val resolver = lookup(retry = false, systemDns = system { listOf(sinkhole) })
+        assertEquals(listOf(sinkhole), resolver.lookup("ordinary.example"))
+    }
+
+    @Test fun `sinkhole under VPN is returned as-is`() {
+        val resolver = lookup(vpn = true, systemDns = system { listOf(sinkhole) })
+        assertEquals(listOf(sinkhole), resolver.lookup("provider.example"))
+    }
+
+    @Test fun `mixed sinkhole and real answers are used as-is`() {
+        val resolver = lookup(systemDns = system { listOf(sinkhole, real) })
+        assertEquals(listOf(sinkhole, real), resolver.lookup("provider.example"))
+    }
+
+    @Test fun `sinkhole with no public answer returns the system answer`() {
+        val resolver = lookup(systemDns = system { listOf(sinkhole) }, resolve = { _, _ -> null })
+        assertEquals(listOf(sinkhole), resolver.lookup("provider.example"))
+    }
 }

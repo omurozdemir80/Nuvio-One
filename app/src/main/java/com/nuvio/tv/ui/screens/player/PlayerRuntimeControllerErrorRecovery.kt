@@ -129,6 +129,19 @@ internal val VIDEO_DECODER_ERROR_CODES = setOf(
     PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
 )
 
+/** The vendor diagnostic (e.g. "err 0x80001000") from the deepest MediaCodec cause, for reports. */
+internal fun PlaybackException.decoderDiagnostic(): String {
+    var current: Throwable? = this
+    while (current != null) {
+        if (current is android.media.MediaCodec.CodecException) {
+            val info = current.diagnosticInfo?.trim()
+            if (!info.isNullOrEmpty()) return info.take(160)
+        }
+        current = current.cause
+    }
+    return (message ?: javaClass.simpleName).take(160)
+}
+
 /**
  * Rebuilds the current ExoPlayer stream with a software-only video decoder after the hardware
  * decoder failed. The flag is kept per stream URL, so a later stream starts on hardware again.
@@ -146,9 +159,97 @@ internal fun PlayerRuntimeController.trySoftwareVideoDecoderFallback(
     if (forceSoftwareVideoDecoderForStreamUrl == currentStreamUrl) return false
 
     forceSoftwareVideoDecoderForStreamUrl = currentStreamUrl
+    decoderFallbackPath = "software"
+    decoderErrorDiagnostic = error.decoderDiagnostic()
     Log.i(
         PlayerRuntimeController.TAG,
         "Video decoder failed (${error.errorCodeName}); retrying with a software decoder"
+    )
+    errorRetryJob?.cancel()
+    errorRetryCount = 0
+    startupRetryCount = 0
+    _uiState.update {
+        it.copy(
+            error = null,
+            isBuffering = true,
+            showLoadingOverlay = it.loadingOverlayEnabled,
+            loadingMessage = context.getString(R.string.player_loading_buffering),
+            showPauseOverlay = false
+        )
+    }
+    releasePlayer(flushPlaybackState = false)
+    if (savedPosition > 0L) {
+        _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
+    }
+    initializePlayer(
+        url = currentStreamUrl,
+        headers = currentHeaders,
+        overrideInternalPlayerEngine = InternalPlayerEngine.EXOPLAYER,
+        allowEngineFailover = false,
+        startPaused = paused
+    )
+    return true
+}
+
+/**
+ * Whether a decoder failure earns one tunneled retry before the software rescue. Deliberately
+ * narrow: Amlogic AVC hardware decoders can die allocating output buffers
+ * (OMX_ErrorInsufficientResources after the DynamicANWBuffer port-mode failure), and tunneled
+ * playback allocates them through the codec's tunnel pool instead — which is why it recovers
+ * those streams. Everything else (other decoders, HEVC/DV, already-tunneled, USB audio,
+ * FFmpeg-prefer setups that can't tunnel) keeps today's path untouched.
+ */
+internal fun shouldRetryWithTunneling(
+    errorCode: Int,
+    decoderName: String?,
+    engineIsExoplayer: Boolean,
+    tunnelingAlreadyActive: Boolean,
+    tunnelingBlocked: Boolean,
+    tunnelingCompatible: Boolean,
+    softwareForced: Boolean,
+    tunnelingAlreadyTried: Boolean
+): Boolean {
+    if (!engineIsExoplayer || tunnelingAlreadyActive || tunnelingBlocked || !tunnelingCompatible ||
+        softwareForced || tunnelingAlreadyTried
+    ) return false
+    if (errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED &&
+        errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+    ) return false
+    val name = decoderName?.lowercase() ?: return false
+    return name.contains("amlogic") && name.contains("avc")
+}
+
+/**
+ * Rebuilds the current ExoPlayer stream once with tunneled playback after the Amlogic AVC
+ * hardware decoder failed. If the tunneled attempt fails the same way, the software-decoder
+ * rescue below it in the error ladder still runs exactly as before.
+ */
+internal fun PlayerRuntimeController.tryTunnelingVideoDecoderFallback(
+    error: PlaybackException,
+    savedPosition: Long,
+    paused: Boolean
+): Boolean {
+    if (currentInternalPlayerEngine != InternalPlayerEngine.EXOPLAYER) return false
+    if (currentStreamUrl.isBlank()) return false
+    if (!shouldRetryWithTunneling(
+            errorCode = error.errorCode,
+            decoderName = currentDecoderName,
+            engineIsExoplayer = true,
+            tunnelingAlreadyActive = currentTunnelingActive,
+            tunnelingBlocked = currentTunnelingBlockedByUsbAudio,
+            tunnelingCompatible = currentIsTunnelingCompatible,
+            softwareForced = forceSoftwareVideoDecoderForStreamUrl == currentStreamUrl,
+            tunnelingAlreadyTried = forceTunnelingForStreamUrl == currentStreamUrl
+        )
+    ) return false
+
+    forceTunnelingForStreamUrl = currentStreamUrl
+    decoderFallbackPath = "tunneling"
+    decoderErrorDiagnostic = error.decoderDiagnostic()
+    Log.i(
+        PlayerRuntimeController.TAG,
+        "Video decoder failed (${error.errorCodeName} $currentDecoderName); " +
+            "retrying this stream with tunneled playback"
     )
     errorRetryJob?.cancel()
     errorRetryCount = 0

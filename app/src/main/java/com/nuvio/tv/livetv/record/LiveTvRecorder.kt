@@ -1114,17 +1114,32 @@ class LiveTvRecorder @Inject constructor(
                     "Recording \"${rec.title}\" was still marked recording at startup: app process began ${if (processStart > 0) clock.format(java.util.Date(processStart)) else "?"}, recording began ${clock.format(java.util.Date(rec.startedAtMs))}, jobs here: ${jobs.size}, this one has a job=${jobs.containsKey(rec.id)}, listed in memory=${_recordings.value.any { it.id == rec.id }}, stop was asked=${rec.id in stopRequested}"
                 )
                 Log.w("LiveTvRecorder", "Recording ${rec.id} still marked recording at startup (process began ${processStart})")
-                val playlist = playlistFileOf(d)
-                val fixed = if (playlist.exists()) {
-                    ensureEnded(playlist)
-                    rec.copy(status = RecordingStatus.DONE, endedAtMs = d.lastModified(), sizeBytes = dirSize(d),
-                        problem = "The app closed before it finished, so it stops early")
-                } else rec.copy(status = RecordingStatus.FAILED, problem = "The app closed before anything was recorded")
-                // A join that stopped part way: finish it, so a folder is never left half joined.
-                joinPieces(fixed, d)
-                finishJoin(fixed, d)
-                save(fixed)
-                out += fixed
+                // This process starting after the recording began means the process that was
+                // making it died: finished here and now, short or not. The same process finding
+                // no job means the job ended here and this copy still says RECORDING (the
+                // mirror's staging copy can lag the finished folder): settle it only once its
+                // scheduled stop and the final upload grace have passed, or a completed
+                // recording gets stamped "app closed" anyway.
+                val restarted = processStart > 0L && processStart > rec.startedAtMs
+                val settled = if (restarted) {
+                    RecordingMedia.afterInterruption(rec)
+                } else {
+                    RecordingMedia.settledAfterReRead(rec, isRecordingHere = false)
+                }
+                if (settled == null) {
+                    out += rec
+                } else {
+                    val playlist = playlistFileOf(d)
+                    val fixed = if (playlist.exists()) {
+                        ensureEnded(playlist)
+                        settled.copy(endedAtMs = d.lastModified(), sizeBytes = dirSize(d))
+                    } else rec.copy(status = RecordingStatus.FAILED, problem = "The app closed before anything was recorded")
+                    // A join that stopped part way: finish it, so a folder is never left half joined.
+                    joinPieces(fixed, d)
+                    finishJoin(fixed, d)
+                    save(fixed)
+                    out += fixed
+                }
             } else {
                 // A finished recording whose pieces were joined but that still points at its
                 // playlist: point it at the one file, or the player asks for segments that are
@@ -1216,7 +1231,10 @@ class LiveTvRecorder @Inject constructor(
                         // A folder on the share that says RECORDING with no end is finished: the
                         // metadata was uploaded before the recording was closed off. Nothing here
                         // is making it (this TV would have it in `jobs`), so it would otherwise
-                        // read as "recording now" forever, on every device.
+                        // read as "recording now" forever, on every device. Settling waits until
+                        // its scheduled stop has passed (plus a grace for the final upload), so a
+                        // recording in progress elsewhere is never stamped here (see
+                        // RecordingMedia.settledAfterReRead).
                         val fixed = RecordingMedia.settledAfterReRead(rec, isRecordingHere = jobs.containsKey(rec.id))
                         if (fixed != null) runCatching {
                             SmbClient.writeText(config, "$remoteDir/info.json", fixed.toJson().toString())

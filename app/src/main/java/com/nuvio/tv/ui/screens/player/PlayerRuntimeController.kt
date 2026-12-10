@@ -826,6 +826,29 @@ class PlayerRuntimeController(
      * software decoder. Keyed by URL so a different stream starts on hardware again.
      */
     @Volatile internal var forceSoftwareVideoDecoderForStreamUrl: String? = null
+
+    /**
+     * The stream URL whose Amlogic AVC hardware decoder failed and should be retried with
+     * tunneled playback (one shot per URL, before the software rescue). Keyed by URL like
+     * [forceSoftwareVideoDecoderForStreamUrl].
+     */
+    @Volatile internal var forceTunnelingForStreamUrl: String? = null
+    internal var currentIsTunnelingCompatible: Boolean = true
+    internal var currentTunnelingBlockedByUsbAudio: Boolean = false
+
+    // Accumulated from analytics callbacks during a stream and copied into
+    // LastPlaybackDiagnostics at the usual persist points (see the rebuffer totals).
+    internal var droppedVideoFramesTotal: Int = 0
+    internal var renderedVideoFramesTotal: Int = 0
+    internal var surfaceChangeCount: Int = 0
+    internal var lastSurfaceSizeKey: String? = null
+    internal var currentTunnelingActive: Boolean = false
+    internal var currentDecoderIsSoftware: Boolean = false
+    internal var currentDecoderName: String? = null
+    internal var decoderFallbackPath: String? = null
+    internal var decoderErrorDiagnostic: String? = null
+    internal var currentDisplayModeLabel: String? = null
+    internal var currentAudioFormatLabel: String? = null
     internal var currentVideoTrackIsLikelyVc1: Boolean = false
     internal var currentVideoTrackMimeType: String? = null
     internal var currentVideoTrackCodecs: String? = null

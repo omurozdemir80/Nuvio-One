@@ -21,7 +21,8 @@ enum class DnsChoice { SYSTEM, CLOUDFLARE, GOOGLE }
  * - Cloudflare or Google ask that service instead (over HTTPS, so an internet company's own
  *   lookup can't block it). If it finds nothing (a home server name like "nas.local", or Wi-Fi
  *   that blocks the service), the normal lookup is used after all.
- * - On "System", an IPTV provider's server the normal lookup can't find is tried once more with
+ * - On "System", an IPTV provider's server the normal lookup can't find — or answers only
+ *   with a filter's sinkhole address (0.0.0.0/127.0.0.1) — is tried once more with
  *   Cloudflare, then Google. Only provider addresses get that retry, so home ad blockers and
  *   family filters keep working for everything else.
  * - While the VPN is on, the normal lookup is always used: the VPN already gets around blocks,

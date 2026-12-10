@@ -15,6 +15,14 @@ import com.nuvio.tv.domain.model.SectionScale
 val LocalSectionScales = staticCompositionLocalOf<Map<String, SectionScale>> { emptyMap() }
 
 /**
+ * The density the section was scaled from, for the rare element that must stay at 100% while
+ * the section around it scales (Home's hero background stack: its size must not change with
+ * the interface scale, or layers measured from it — the trailer's bounds — drift from it).
+ * Null outside a scaled section, where the current density already is the base density.
+ */
+val LocalSectionBaseDensity = staticCompositionLocalOf<Density?> { null }
+
+/**
  * Draws [content] at the size chosen for [sectionKey].
  *
  * Text size is applied through the density's font scale (so it affects text only), and the
@@ -43,7 +51,10 @@ fun SectionScaleHost(
             fontScale = baseDensity.fontScale * scale.textFactor
         )
     }
-    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+    CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
+        LocalSectionBaseDensity provides baseDensity
+    ) {
         content()
     }
 }

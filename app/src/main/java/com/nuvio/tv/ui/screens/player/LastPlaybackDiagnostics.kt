@@ -66,6 +66,23 @@ data class LastPlaybackDiagnostics(
     val rebufferCount: Int = 0,
     val rebufferTotalMs: Long = 0L,
 
+    // Stream diagnostics bundle: persisted so the debug report carries what logcat rotation
+    // drops (decoder choice, tunneling, frame drops, fallback path, display mode at playback).
+    val droppedFrames: Int = 0,
+    val renderedFrames: Int = 0,
+    val tunnelingActive: Boolean = false,
+    val decoderIsSoftware: Boolean = false,
+    /** How a failed decoder was rescued this stream: "software", "engine:<target>", or null. */
+    val decoderFallback: String? = null,
+    /** MediaCodec diagnosticInfo (e.g. "err 0x80001000") or error message for the failed decoder. */
+    val decoderErrorDiagnostic: String? = null,
+    /** Display mode (resolution@refresh) at first frame, e.g. "3840x2160@60.00". */
+    val displayMode: String? = null,
+    /** Selected audio format summary: mime, channels, sample rate, codecs. */
+    val audioFormat: String? = null,
+    /** Surface size changes after the first: repeated HDMI renegotiation is a count above 0. */
+    val surfaceChangeCount: Int = 0,
+
     val result: String = "Pending"       // "Played", "Error: ..."
 ) {
     /**
@@ -107,6 +124,15 @@ data class LastPlaybackDiagnostics(
         put("videoHdrType", videoHdrType ?: JSONObject.NULL)
         put("rebufferCount", rebufferCount)
         put("rebufferTotalMs", rebufferTotalMs)
+        put("droppedFrames", droppedFrames)
+        put("renderedFrames", renderedFrames)
+        put("tunnelingActive", tunnelingActive)
+        put("decoderIsSoftware", decoderIsSoftware)
+        put("decoderFallback", decoderFallback ?: JSONObject.NULL)
+        put("decoderErrorDiagnostic", decoderErrorDiagnostic ?: JSONObject.NULL)
+        put("displayMode", displayMode ?: JSONObject.NULL)
+        put("audioFormat", audioFormat ?: JSONObject.NULL)
+        put("surfaceChangeCount", surfaceChangeCount)
         put("result", if (isStalkerPlayback && result !in setOf("Pending", "Played")) "Stalker playback failed" else result)
     }.toString()
 
@@ -156,6 +182,15 @@ data class LastPlaybackDiagnostics(
                 videoHdrType = o.optString("videoHdrType", "").let { if (it.isBlank() || it == "null") null else it },
                 rebufferCount = o.optInt("rebufferCount", 0),
                 rebufferTotalMs = o.optLong("rebufferTotalMs", 0L),
+                droppedFrames = o.optInt("droppedFrames", 0),
+                renderedFrames = o.optInt("renderedFrames", 0),
+                tunnelingActive = o.optBoolean("tunnelingActive", false),
+                decoderIsSoftware = o.optBoolean("decoderIsSoftware", false),
+                decoderFallback = o.optString("decoderFallback", "").let { if (it.isBlank() || it == "null") null else it },
+                decoderErrorDiagnostic = o.optString("decoderErrorDiagnostic", "").let { if (it.isBlank() || it == "null") null else it },
+                displayMode = o.optString("displayMode", "").let { if (it.isBlank() || it == "null") null else it },
+                audioFormat = o.optString("audioFormat", "").let { if (it.isBlank() || it == "null") null else it },
+                surfaceChangeCount = o.optInt("surfaceChangeCount", 0),
                 result = o.optString("result", "Pending")
             ).let { value ->
                 if (value.isStalkerPlayback) value.copy(host = "stalker", streamUrl = null, headersJson = null,

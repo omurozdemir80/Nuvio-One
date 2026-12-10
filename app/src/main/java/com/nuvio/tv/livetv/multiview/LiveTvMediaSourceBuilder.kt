@@ -7,8 +7,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsExtractorFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -206,7 +208,7 @@ internal class LiveTvMediaSourceBuilder(
             )
             // Factory defaults are merged into license requests by Media3. A separate strict
             // factory prevents the stream's Authorization/Cookie from leaking to a license host.
-            val licenseHttp = if (strictDrm) {
+            val rawLicenseHttp = if (strictDrm) {
                 val userAgent = licenseHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
                     ?: LiveTvRepository.DEFAULT_UA
                 com.nuvio.tv.core.vpn.protectHttpFactory(
@@ -222,6 +224,10 @@ internal class LiveTvMediaSourceBuilder(
                     licenseHeaders, userAgent,
                 )
             } else http
+            // License servers that answer 307 to a signed URL (as c.mjh.nz does for the NZ
+            // channels) break DefaultHttpDataSource, which won't follow a POST redirect; the
+            // wrapper replays the license POST to the redirect target (307/308 only).
+            val licenseHttp = RedirectFollowingHttpDataSourceFactory(rawLicenseHttp)
             factory.setDrmSessionManagerProvider(
                 androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider().apply { setDrmHttpDataSourceFactory(licenseHttp) }
             )
@@ -298,4 +304,104 @@ internal class LiveTvMediaSourceBuilder(
         return builder.build()
     }
 
+}
+
+/**
+ * Follows 307/308 redirects for a single request, replaying the method and body. License
+ * servers that redirect to a signed URL (c.mjh.nz → switch.tv) break the default HTTP stack,
+ * which won't follow a POST redirect and surfaces the 307 as a license failure instead.
+ * Only 307/308 are followed: they are the codes that preserve method and body by definition.
+ */
+internal class RedirectFollowingHttpDataSourceFactory(
+    private val upstream: HttpDataSource.Factory
+) : HttpDataSource.Factory {
+    override fun createDataSource(): HttpDataSource = RedirectFollowingHttpDataSource(upstream)
+
+    override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory {
+        upstream.setDefaultRequestProperties(defaultRequestProperties)
+        return this
+    }
+}
+
+internal class RedirectFollowingHttpDataSource(
+    private val factory: HttpDataSource.Factory
+) : HttpDataSource {
+    private var active: HttpDataSource? = null
+    private val listeners = mutableListOf<TransferListener>()
+    private val requestProperties = mutableMapOf<String, String>()
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners += transferListener
+    }
+
+    override fun setRequestProperty(name: String, value: String) {
+        requestProperties[name] = value
+        active?.setRequestProperty(name, value)
+    }
+
+    override fun clearRequestProperty(name: String) {
+        requestProperties.remove(name)
+        active?.clearRequestProperty(name)
+    }
+
+    override fun clearAllRequestProperties() {
+        requestProperties.clear()
+        active?.clearAllRequestProperties()
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        var spec = dataSpec
+        var redirects = 0
+        while (true) {
+            val source = factory.createDataSource()
+            listeners.forEach(source::addTransferListener)
+            requestProperties.forEach { (name, value) -> source.setRequestProperty(name, value) }
+            try {
+                active = source
+                return source.open(spec)
+            } catch (failure: HttpDataSource.InvalidResponseCodeException) {
+                val target = redirectTarget(failure, spec, redirects) ?: throw failure
+                runCatching { source.close() }
+                com.nuvio.tv.livetv.model.LiveTvLoadReport.add(
+                    "License request HTTP ${failure.responseCode} from ${spec.uri.host ?: "unknown host"}, " +
+                        "redirect to ${target.uri.host ?: "unknown host"} (following)"
+                )
+                spec = target
+                redirects++
+            }
+        }
+    }
+
+    private fun redirectTarget(
+        failure: HttpDataSource.InvalidResponseCodeException,
+        spec: DataSpec,
+        redirects: Int
+    ): DataSpec? {
+        if (redirects >= MAX_REDIRECTS) return null
+        if (failure.responseCode != 307 && failure.responseCode != 308) return null
+        val location = failure.headerFields.entries
+            .firstOrNull { it.key.equals("Location", true) }?.value?.firstOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val resolved = runCatching { java.net.URI(spec.uri.toString()).resolve(location) }.getOrNull()
+            ?: return null
+        if (resolved.host.isNullOrBlank()) return null
+        return spec.buildUpon().setUri(Uri.parse(resolved.toString())).build()
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        checkNotNull(active) { "read before open" }.read(buffer, offset, length)
+
+    override fun close() {
+        active?.close()
+    }
+
+    override fun getUri(): Uri? = active?.uri
+
+    override fun getResponseCode(): Int = active?.responseCode ?: 0
+
+    override fun getResponseHeaders(): Map<String, List<String>> = active?.responseHeaders ?: emptyMap()
+
+    private companion object {
+        const val MAX_REDIRECTS = 5
+    }
 }

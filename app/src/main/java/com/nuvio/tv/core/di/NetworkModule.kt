@@ -158,6 +158,10 @@ object NetworkModule {
             init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
         }
         return okHttpClient.newBuilder()
+            // Add-on servers are provider-like: a home filter sinkholing one (0.0.0.0) gets the
+            // same DNS fallback provider lookups get, or its manifest never arrives and the
+            // add-on sits in the list with no catalogs.
+            .dns(IPv4FirstDns(com.nuvio.tv.livetv.data.ForkDns.provider))
             .cache(Cache(File(context.cacheDir, "addon_http_cache"), 50L * 1024 * 1024))
             .sslSocketFactory(sslContext.socketFactory, trustAllManager)
             .hostnameVerifier { _, _ -> true }

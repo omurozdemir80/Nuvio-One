@@ -2002,7 +2002,6 @@ class LiveTvRepository @Inject constructor(
         }
     }
 
-    /** One channel's whole schedule (overlay mode's days, catch-up following into later shows). */
     /** A channel's listings from an hour ago to [days] ahead (series recordings look through these). */
     suspend fun upcomingListings(channelKey: String, days: Int): List<EpgProgram> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -4121,11 +4120,62 @@ class LiveTvRepository @Inject constructor(
         } finally { tmp.delete() }
     }
 
+    private var snapshotRebuildJob: kotlinx.coroutines.Job? = null
+    @Volatile private var snapshotRebuildPending = false
+
+    /**
+     * Rebuilds just the channel list from a playlist snapshot taken mid-download (see
+     * [downloadAddonList]). Deliberately NOT [rebuild]: that takes the refresh mutex, which the
+     * running refresh holds for the whole download — snapshots would never publish until it ends.
+     * [downloadAddonList] joins this job before returning, so it never overlaps the final rebuild.
+     */
+    private fun queueSnapshotRebuild(playlistId: String) {
+        if (snapshotRebuildJob?.isActive == true) {
+            snapshotRebuildPending = true
+            return
+        }
+        snapshotRebuildJob = scope.launch {
+            do {
+                snapshotRebuildPending = false
+                // Invalidate this playlist's segment first: buildChannels reuses a playlist's
+                // previous channels when its fingerprint is unchanged, which would keep showing
+                // the old (possibly empty) list and a stale "not downloaded yet" count.
+                builtSegments = builtSegments - playlistId
+                runCatching { buildChannels() }
+                    .onFailure { Log.w(TAG, "Snapshot channel rebuild failed", it) }
+            } while (snapshotRebuildPending)
+        }
+    }
+
     private suspend fun downloadAddonList(pl: PlaylistSource, target: File) {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, target.name + ".tmp")
+        val snap = File(target.parentFile, target.name + ".snap")
         try {
-            val result = fastGzip(tmp.outputStream()).bufferedWriter().use { out -> AddonChannels.download(pl, out) }
+            // Written plain (not zipped) while downloading so partial snapshots are readable: every
+            // 100 channels the flushed list so far replaces the saved playlist and the channel
+            // list is rebuilt from it, so lists appear in the guide as they arrive (a whole Jio-sized
+            // list included) instead of all at once when the last page lands. Snapshot rebuilds are
+            // coalesced and only re-read the changed file, so the small threshold stays cheap. The
+            // refresh loop zips the finished file afterwards, like every other playlist.
+            var lastSnapshot = 0
+            val result = tmp.bufferedWriter().use { out ->
+                AddonChannels.download(pl, out) { count ->
+                    if (count - lastSnapshot < 100) return@download
+                    lastSnapshot = count
+                    runCatching {
+                        out.flush()
+                        tmp.copyTo(snap, overwrite = true)
+                        if (!snap.renameTo(target)) { snap.copyTo(target, overwrite = true); snap.delete() }
+                        LIVE_REPORT.add("Add-on list \"${pl.name}\": $count channels in so far")
+                        queueSnapshotRebuild(pl.id)
+                    }
+                }
+            }
+            // Let the last snapshot rebuild finish before the refresh's own channel rebuild reads
+            // the finished file (snapshot rebuilds touch the same channel-build state).
+            snapshotRebuildJob?.join()
+            snapshotRebuildJob = null
             val order = result.order
             // Lists that bring their own guide (Stremio's native EPG) get it as their built-in guide.
             runCatching { if (result.guide) addonGuideFile(pl.id).writeText("1") else addonGuideFile(pl.id).delete() }
@@ -4135,6 +4185,7 @@ class LiveTvRepository @Inject constructor(
             if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() }
         } finally {
             if (tmp.exists()) tmp.delete()
+            if (snap.exists()) snap.delete()
         }
     }
 
