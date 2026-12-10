@@ -102,6 +102,8 @@ private fun youtubePlayerRoute(v: com.nuvio.tv.youtube.YtPlayable): String =
         contentId = com.nuvio.tv.youtube.YouTubeProgress.ID_PREFIX + v.videoId,
         contentType = "youtube",
         contentName = v.title,
+        // The play request's time, so the player's click-to-first-frame includes the stream lookup.
+        launchStartedAtMs = com.nuvio.tv.youtube.OneTubeStartTiming.takeLaunchStartMs(),
         poster = v.poster,
         addonName = "OneTube",
         youtubeLive = v.isLive
@@ -504,7 +506,7 @@ private fun PlaybackNavHost(
             // the same player route, so the controls match and the saved position is used.
             val youtubePlayVm: com.nuvio.tv.youtube.YouTubeViewModel = androidx.hilt.navigation.compose.hiltViewModel()
             // Warm the first Continue Watching video now, so the first click doesn't wait for a cold start.
-            androidx.compose.runtime.LaunchedEffect(Unit) { youtubePlayVm.prefetchFirstContinueWatching() }
+            // No OneTube work at start-up: the first Continue Watching video is looked up when it's picked.
             fun playYouTubeContinueWatching(
                 item: ContinueWatchingItem,
                 startFromBeginning: Boolean
@@ -594,6 +596,7 @@ private fun PlaybackNavHost(
                 }
             ) {
             HomeScreen(
+                onOpenSettings = { navController.navigate(Screen.Settings.route) { launchSingleTop = true } },
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeAndClear()
                     navController.navigate(

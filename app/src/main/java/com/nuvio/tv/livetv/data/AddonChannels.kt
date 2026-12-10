@@ -128,7 +128,11 @@ object AddonChannels {
      * own genre when they say one. Throws when nothing could be read at all. Also says whether the
      * list brings its own guide.
      */
-    suspend fun download(pl: PlaylistSource, out: Appendable): Downloaded = withContext(Dispatchers.IO) {
+    suspend fun download(
+        pl: PlaylistSource,
+        out: Appendable,
+        onProgress: (Int) -> Unit = {}
+    ): Downloaded = withContext(Dispatchers.IO) {
         val manifest = runCatching { fetch(manifestUrl(pl.url)) }.getOrElse {
             LiveTvLoadReport.add("Add-on list \"${pl.name}\": the add-on's details couldn't be read (${reason(it)})")
             throw unreachable(pl.name, it)
@@ -144,13 +148,36 @@ object AddonChannels {
         val failed = java.util.concurrent.atomic.AtomicInteger()
         val firstError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         val gate = Semaphore(PARALLEL)
-        var groups: List<Pair<String, List<Meta>>> = coroutineScope {
+        // Pages are written to [out] as they arrive (under [writeLock], genres in parallel), and
+        // [onProgress] hears the running total: the caller snapshots the file and rebuilds the
+        // channel list from it, so a long list appears in the guide instead of all at once at the end.
+        val writeLock = Any()
+        val order = ArrayList<String>()
+        val written = java.util.concurrent.atomic.AtomicInteger()
+        out.append("#EXTM3U\n")
+        fun emit(genre: String?, metas: List<Meta>) {
+            synchronized(writeLock) {
+                for (m in metas) {
+                    val group = genre?.ifBlank { m.genre ?: listName } ?: (m.genre ?: listName)
+                    if (group !in order) order += group
+                    out.append("#EXTINF:-1 tvg-name=\"").append(attr(m.name)).append('"')
+                    m.logo?.let { out.append(" tvg-logo=\"").append(attr(it)).append('"') }
+                    out.append(" group-title=\"").append(attr(group)).append('"')
+                    out.append(',').append(m.name.replace('\n', ' ').replace('\r', ' ')).append('\n')
+                    out.append(ref(pl.url, m.type.ifBlank { pl.addonType }, m.id)).append('\n')
+                    written.incrementAndGet()
+                }
+                onProgress(written.get())
+            }
+        }
+        coroutineScope {
             (genres.ifEmpty { listOf<String?>(null) }).map { genre ->
                 async {
                     gate.withPermit {
-                        val result = runCatching { readAll(pl, genre, seenTotal, limit = limit) }
+                        val result = runCatching {
+                            readAll(pl, genre, seenTotal, limit = limit) { page -> emit(genre, page) }
+                        }
                         result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it; failed.incrementAndGet(); firstError.compareAndSet(null, it) }
-                        (genre ?: "") to result.getOrDefault(emptyList())
                     }
                 }
             }.awaitAll()
@@ -161,36 +188,22 @@ object AddonChannels {
         }
         // Nothing came back the usual way, but the list can also be asked for one day (lists with
         // their own guide, like PenguPlay's "Channels - TV"): that answer lists the same channels.
-        if (groups.all { it.second.isEmpty() } && "date" in extraNames(catalog)) {
+        if (written.get() == 0 && "date" in extraNames(catalog)) {
             val today = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
                 .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date())
             seenTotal = ConcurrentHashMap.newKeySet()
-            val byDay = runCatching { readAll(pl, null, seenTotal, date = today, limit = limit) }
+            val byDay = runCatching {
+                readAll(pl, null, seenTotal, date = today, limit = limit) { page -> emit(null, page) }
+            }
             byDay.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
-            val metas = byDay.getOrDefault(emptyList())
             LiveTvLoadReport.add("Add-on list \"${pl.name}\": asked for today's list instead: " +
-                (byDay.exceptionOrNull()?.let { "failed too (${reason(it)})" } ?: "${metas.size} channels"))
-            if (metas.isNotEmpty()) {
-                groups = listOf("" to metas)
+                (byDay.exceptionOrNull()?.let { "failed too (${reason(it)})" } ?: "${written.get()} channels"))
+            if (written.get() > 0) {
                 failures = 0
             } else if (byDay.isFailure) failures++
         }
-        if (groups.all { it.second.isEmpty() } && failures > 0) throw unreachable(pl.name, firstError.get())
-        val order = ArrayList<String>()
-        var count = 0
-        out.append("#EXTM3U\n")
-        for ((genre, metas) in groups) {
-            for (m in metas) {
-                val group = genre.ifBlank { m.genre ?: listName }
-                if (group !in order) order += group
-                out.append("#EXTINF:-1 tvg-name=\"").append(attr(m.name)).append('"')
-                m.logo?.let { out.append(" tvg-logo=\"").append(attr(it)).append('"') }
-                out.append(" group-title=\"").append(attr(group)).append('"')
-                out.append(',').append(m.name.replace('\n', ' ').replace('\r', ' ')).append('\n')
-                out.append(ref(pl.url, m.type.ifBlank { pl.addonType }, m.id)).append('\n')
-                count++
-            }
-        }
+        if (written.get() == 0 && failures > 0) throw unreachable(pl.name, firstError.get())
+        val count = written.get()
         LiveTvLoadReport.add("Add-on list \"${pl.name}\": $count channels in ${order.size} group(s)" +
             (if (failures > 0) ", $failures group(s) couldn't be read" else ""))
         val guide = hasGuide(manifest, catalog)
@@ -221,7 +234,10 @@ object AddonChannels {
     }
 
     /** Every page of one group (or of the whole list): until a page is empty or brings nothing new. */
-    private suspend fun readAll(pl: PlaylistSource, genre: String?, seenTotal: MutableSet<String>, date: String? = null, limit: Int? = null): List<Meta> {
+    private suspend fun readAll(
+        pl: PlaylistSource, genre: String?, seenTotal: MutableSet<String>, date: String? = null,
+        limit: Int? = null, onPage: (List<Meta>) -> Unit = {}
+    ): List<Meta> {
         val list = ArrayList<Meta>()
         val seen = HashSet<String>()
         var skip = 0
@@ -242,6 +258,7 @@ object AddonChannels {
             }
             val metas = json.optJSONArray("metas") ?: json.optJSONArray("metasDetailed") ?: JSONArray()
             var added = 0
+            val pageMetas = ArrayList<Meta>()
             for (i in 0 until metas.length()) {
                 val m = metas.optJSONObject(i) ?: continue
                 val id = m.optString("id").trim().ifBlank { null } ?: continue
@@ -253,8 +270,11 @@ object AddonChannels {
                 val logo = m.optString("logo").ifBlank { m.optString("poster") }.trim()
                     .takeIf { it.startsWith("http://") || it.startsWith("https://") }
                 val ownGenre = m.optJSONArray("genres")?.optString(0)?.trim()?.ifBlank { null }
-                list += Meta(id, m.optString("type").trim(), name, logo, ownGenre)
+                val meta = Meta(id, m.optString("type").trim(), name, logo, ownGenre)
+                list += meta
+                pageMetas += meta
             }
+            if (pageMetas.isNotEmpty()) onPage(pageMetas)
             if (metas.length() == 0 || added == 0 || seenTotal.size >= MAX_CHANNELS) break
             skip += metas.length()
         }

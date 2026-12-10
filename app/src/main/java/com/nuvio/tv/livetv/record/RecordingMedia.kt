@@ -54,6 +54,9 @@ internal object RecordingMedia {
     /** The recording's file: the show and its episode (or when it was recorded), then `.ts`. */
     fun fileName(rec: LiveTvRecording): String = RecordingNames.fileName(RecordingNames.baseName(rec), 1)
 
+    /** How long after a recording's scheduled stop its final metadata may still be on its way. */
+    const val SETTLE_GRACE_MS = 600_000L
+
     /**
      * What to take a stored recording for, given whether anything here is actually making it.
      *
@@ -61,7 +64,16 @@ internal object RecordingMedia {
      * while its metadata still said RECORDING — the share can be written before the recording is
      * closed off — and would otherwise read as "recording now" forever, on every device.
      *
-     * Returns the corrected recording, or null when the stored one is already right.
+     * But a folder still saying RECORDING is also exactly what a recording in progress on
+     * *another* device looks like: the mirror uploads metadata as it stands, all the way
+     * through. Settling that at once stamps a healthy recording "app closed before it
+     * finished" on the share, where every device then reads it. So settling waits until the
+     * scheduled stop has passed (plus [SETTLE_GRACE_MS] for the recorder's final upload to
+     * land), and a recording that has most of the show settles without the app-closed note:
+     * all that was missed was the last upload, not the recording itself.
+     *
+     * Returns the corrected recording, or null when the stored one is already right — or is
+     * still within its scheduled time, and may be being made elsewhere.
      */
     fun settledAfterReRead(
         rec: LiveTvRecording,
@@ -69,11 +81,42 @@ internal object RecordingMedia {
         now: Long = System.currentTimeMillis()
     ): LiveTvRecording? {
         if (!rec.isRecording || isRecordingHere) return null
+        if (rec.stopAtMs > now - SETTLE_GRACE_MS) return null
         return rec.copy(
             status = RecordingStatus.DONE,
-            endedAtMs = rec.endedAtMs ?: now,
-            problem = rec.problem ?: "The app closed before it finished, so it stops early"
+            endedAtMs = rec.endedAtMs ?: rec.stopAtMs.takeIf { it > 0L } ?: now,
+            problem = earlyStopProblem(rec)
         )
+    }
+
+    /**
+     * A recording this device was making when its process died: no job can resume it, so it is
+     * finished now, whatever its scheduled stop. The app-closed note applies only when the
+     * recording is actually short; one that had nearly finished when the process died is
+     * settled without it.
+     */
+    fun afterInterruption(
+        rec: LiveTvRecording,
+        now: Long = System.currentTimeMillis()
+    ): LiveTvRecording = rec.copy(
+        status = RecordingStatus.DONE,
+        endedAtMs = rec.endedAtMs ?: now,
+        problem = earlyStopProblem(rec)
+    )
+
+    /** The app-closed note, only when less than most of the scheduled recording is there. */
+    private fun earlyStopProblem(rec: LiveTvRecording): String? {
+        if (rec.problem != null) return rec.problem
+        val plannedSec = when {
+            rec.stopAtMs > rec.startedAtMs -> (rec.stopAtMs - rec.startedAtMs) / 1000.0
+            rec.expectedSec > 0.0 -> rec.expectedSec
+            else -> 0.0
+        }
+        return if (plannedSec > 0.0 && rec.durationSec < plannedSec * 0.9) {
+            "The app closed before it finished, so it stops early"
+        } else {
+            null
+        }
     }
 
     /**

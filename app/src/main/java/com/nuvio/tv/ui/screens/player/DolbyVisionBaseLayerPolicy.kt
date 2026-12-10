@@ -83,12 +83,18 @@ object DolbyVisionBaseLayerPolicy {
         isSamsung: Boolean,
         isXiaomi: Boolean,
         bridgeReady: Boolean,
-        apiLevel: Int
+        apiLevel: Int,
+        isNvidia: Boolean = false
     ): Result {
         val displayHdr10Family = displayHdr10 || displayHdr10Plus
 
         val decision = when {
             !hdrCapsKnown -> Decision.STRIP_BEST_EFFORT
+
+            // NVIDIA Shield: its own Dolby Vision decoder (OMX.Nvidia.DOVI) plays DV7 natively. Never
+            // convert here, even when a conversion bridge is ready: a conversion would replace a path that
+            // already works (the Shield reports showed the conversion path turning into HDR10 playback).
+            displayDv && isNvidia -> Decision.NATIVE_DV7
 
             // Display does DV, device has native DV7 decoder: best case, do nothing.
             // Shield TV and similar with real DvheDtb decoder.
@@ -164,6 +170,7 @@ object DolbyVisionBaseLayerPolicy {
         val isAmazonFireTv = manufacturer.equals("Amazon", ignoreCase = true)
         val isSamsung = manufacturer.equals("Samsung", ignoreCase = true)
         val isXiaomi = manufacturer.equals("Xiaomi", ignoreCase = true)
+        val isNvidia = manufacturer.equals("NVIDIA", ignoreCase = true)
 
         if (apiLevel < Build.VERSION_CODES.N) {
             return resolveFromCapabilities(
@@ -208,6 +215,7 @@ object DolbyVisionBaseLayerPolicy {
             codecSupportsDvheDtb = decoderProfiles.dvheDtb,
             codecSupportsDvheStn = decoderProfiles.dvheStn,
             codecSupportsDvheSt = decoderProfiles.dvheSt,
+        isNvidia = isNvidia,
             isAmazonFireTv = isAmazonFireTv,
             isSamsung = isSamsung,
             isXiaomi = isXiaomi,

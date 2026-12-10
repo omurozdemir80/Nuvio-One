@@ -243,6 +243,14 @@ private fun SubtitleAppearanceControls(
                     )
                 }
             }
+            item(key = "override_file_colors") {
+                SettingsToggleRow(
+                    title = "Use my text colour for all subtitles",
+                    subtitle = "Ignore colours that subtitle files set themselves",
+                    checked = style.overrideFileColors,
+                    onToggle = { onUpdate { setSubtitleOverrideFileColors(!style.overrideFileColors) } }
+                )
+            }
             item(key = "shadow") {
                 SettingsToggleRow(
                     title = stringResource(R.string.sub_shadow),

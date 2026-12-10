@@ -146,7 +146,7 @@ internal fun PlaybackVideoSection(
             onToggle = { onUpdate { setTransparentLetterbox(!transparentLetterbox) } },
             enabled = enabled
         )
-        when (animeLevel) {
+        if (com.nuvio.tv.data.local.ANIME_4K_UPSCALER_ENABLED) when (animeLevel) {
             AnimeShaderSupport.Level.UNSUPPORTED -> SettingsNote(
                 text = stringResource(R.string.audio_exo_anime_not_supported),
                 tone = SettingsNoteTone.Danger
@@ -157,14 +157,14 @@ internal fun PlaybackVideoSection(
             )
             else -> Unit
         }
-        SettingsToggleRow(
+        if (com.nuvio.tv.data.local.ANIME_4K_UPSCALER_ENABLED) SettingsToggleRow(
             title = stringResource(R.string.audio_exo_anime_upscaler_title),
             subtitle = stringResource(R.string.audio_exo_anime_upscaler_subtitle),
             checked = settings.mpvAnimeUpscalerEnabled && !animeBlocked,
             onToggle = { onUpdate { setMpvAnimeUpscalerEnabled(!settings.mpvAnimeUpscalerEnabled) } },
             enabled = animeEnabled
         )
-        SettingsToggleRow(
+        if (com.nuvio.tv.data.local.ANIME_4K_UPSCALER_ENABLED) SettingsToggleRow(
             title = stringResource(R.string.audio_exo_anime_line_sharpen_title),
             subtitle = stringResource(R.string.audio_exo_anime_line_sharpen_subtitle),
             checked = settings.mpvAnimeLineSharpenEnabled && !animeBlocked,

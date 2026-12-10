@@ -90,6 +90,7 @@ import com.nuvio.tv.ui.util.asStable
 import com.nuvio.tv.ui.util.formatHeroRuntime
 import com.nuvio.tv.ui.util.recompositionHighlighter
 import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
@@ -1049,11 +1050,15 @@ fun ModernHomeContent(
             }
 
             val localDensity = LocalDensity.current
+            // The hero background stack (image, gradient, trailer bounds) stays at 100% while
+            // the section interface scale sizes everything else: it is measured and laid out at
+            // the base density, so its pixels never move when the scale changes under it.
+            val baseDensity = com.nuvio.tv.ui.scale.LocalSectionBaseDensity.current ?: localDensity
             val rowsViewportHeightFraction = if (useLandscapePosters) 0.49f else 0.52f
             val rowsViewportHeight = remember(screenHeight, rowsViewportHeightFraction) { screenHeight * rowsViewportHeightFraction }
             val rowTitleLineHeight = MaterialTheme.typography.titleMedium.lineHeight
-            val rowTitleHeight = remember(rowTitleLineHeight, localDensity) {
-                with(localDensity) {
+            val rowTitleHeight = remember(rowTitleLineHeight, baseDensity) {
+                with(baseDensity) {
                     runCatching { rowTitleLineHeight.toDp() }
                         .getOrDefault(NuvioTheme.spacing.xl)
                 }
@@ -1074,14 +1079,14 @@ fun ModernHomeContent(
                 }
             }
             val contentFocusRequester = LocalContentFocusRequester.current
-            val heroMediaWidthPx = remember(screenWidth, localDensity, fullScreenBackdrop) {
-                with(localDensity) {
+            val heroMediaWidthPx = remember(screenWidth, baseDensity, fullScreenBackdrop) {
+                with(baseDensity) {
                     if (fullScreenBackdrop) screenWidth.roundToPx()
                     else (screenWidth * MODERN_HERO_MEDIA_WIDTH_FRACTION).roundToPx()
                 }.coerceAtLeast(1)
             }
-            val heroMediaHeightPx = remember(heroBackdropHeight, screenHeight, localDensity, fullScreenBackdrop) {
-                with(localDensity) {
+            val heroMediaHeightPx = remember(heroBackdropHeight, screenHeight, baseDensity, fullScreenBackdrop) {
+                with(baseDensity) {
                     if (fullScreenBackdrop) screenHeight.roundToPx()
                     else heroBackdropHeight.roundToPx()
                 }.coerceAtLeast(1)
@@ -1128,15 +1133,22 @@ fun ModernHomeContent(
                 }
             }
 
-            ModernHeroSection(
-                heroSceneState = heroSceneStateLambda,
-                isFullScreen = isFullScreenLambda,
-                heroMediaWidthPx = heroMediaWidthPx,
-                heroMediaHeightPx = heroMediaHeightPx,
-                modifier = heroMediaModifier,
-                onTrailerEnded = onTrailerEndedLambda,
-                onFirstFrameRendered = onFirstFrameRenderedLambda
-            )
+            // Only the hero *media* (art + trailer bounds) is pinned at base density — it is
+            // rendered at fixed pixel sizes above. The title block and the hero box stay in the
+            // section's scaled space, anchored to the rows viewport by their paddings, so text
+            // and row headers keep their designed relationship at every scale. (Pinning the
+            // whole hero area shifted the title block onto the first row — reverted.)
+            CompositionLocalProvider(LocalDensity provides baseDensity) {
+                ModernHeroSection(
+                    heroSceneState = heroSceneStateLambda,
+                    isFullScreen = isFullScreenLambda,
+                    heroMediaWidthPx = heroMediaWidthPx,
+                    heroMediaHeightPx = heroMediaHeightPx,
+                    modifier = heroMediaModifier,
+                    onTrailerEnded = onTrailerEndedLambda,
+                    onFirstFrameRendered = onFirstFrameRenderedLambda
+                )
+            }
 
             val heroMetadataModifier = remember(rowHorizontalPadding, rowsViewportHeight) {
                 Modifier

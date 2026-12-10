@@ -6,7 +6,12 @@ import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -94,13 +99,28 @@ class ExtraTrackersViewModel @Inject constructor(
 
     fun onWeTrakrSync() = weTrakrAccount.syncNow()
 
+    /** The Nuvio One mark, small, as a PNG data address for the phone's paste page. */
+    private fun brandLogoDataUri(): String? = runCatching {
+        val src = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.nuvio_one_icon)
+            ?: return@runCatching null
+        val scaled = android.graphics.Bitmap.createScaledBitmap(src, 96, 96, true)
+        val out = java.io.ByteArrayOutputStream()
+        scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, out)
+        "data:image/png;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+    }.getOrNull()
+
+    /** The AniList mark (the same drawing as the anilist_logo drawable), as inline SVG for the phone page. */
+    private val aniListHeroSvg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#02A9FF" d="M6.361 2.943 0 21.056h4.942l1.077-3.133H11.4l1.052 3.133H22.9c.71 0 1.1-.392 1.1-1.101V17.53c0-.71-.39-1.101-1.1-1.101h-6.483V4.045c0-.71-.392-1.102-1.101-1.102h-2.422c-.71 0-1.101.392-1.101 1.102v1.064l-.758-2.166zm2.324 5.948 1.688 5.018H7.144z"/></svg>"""
+
     fun onAniListConnect() {
         stopAniListEntry()
         if (!aniListAccount.isConfigured) return
         val handle = PhoneInputServer.start(
             title = context.getString(R.string.anilist_phone_input_title),
             prompt = context.getString(R.string.anilist_phone_input_prompt),
-            placeholder = context.getString(R.string.anilist_phone_input_placeholder)
+            placeholder = context.getString(R.string.anilist_phone_input_placeholder),
+            brandLogoDataUri = brandLogoDataUri(),
+            heroSvg = aniListHeroSvg
         ) { value ->
             viewModelScope.launch {
                 val connected = aniListAccount.connect(value)
@@ -203,13 +223,13 @@ internal fun aniListConnectionPresentation(state: ExtraTrackersUiState): Trackin
 }
 
 @Composable
-private fun TrackerQr(url: String) {
+private fun TrackerQr(url: String, qrSize: androidx.compose.ui.unit.Dp = 200.dp) {
     val qr = remember(url) { runCatching { QrCodeGenerator.generate(url, 420, margin = 1) }.getOrNull() }
     if (qr != null) {
         Image(
             bitmap = qr.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier.size(200.dp)
+            modifier = Modifier.size(qrSize)
         )
     }
 }
@@ -332,11 +352,34 @@ internal fun AniListAccountDialog(
                     TrackerText(stringResource(R.string.anilist_not_configured), error = true)
                 } else if (state.aniListEntryUrl != null) {
                     TrackerText(stringResource(R.string.anilist_phone_instruction), secondary = true)
-                    TrackerText(stringResource(R.string.anilist_phone_step_authorize))
-                    TrackerQr(AniListConfig.authorizationUrl())
-                    TrackerText(AniListConfig.authorizationUrl(), secondary = true)
-                    TrackerText(stringResource(R.string.anilist_phone_step_paste))
-                    TrackerText(state.aniListEntryUrl, secondary = true)
+                    // Two codes side by side: AniList sign-in on the left, then this TV's paste page on the right.
+                    // One card holding both codes: AniList sign-in on the left, this TV's paste page on the right.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(NuvioTheme.colors.BackgroundCard)
+                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(40.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+                        ) {
+                            TrackerText(stringResource(R.string.anilist_phone_step_authorize))
+                            TrackerQr(AniListConfig.authorizationUrl(), qrSize = 160.dp)
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+                        ) {
+                            TrackerText(stringResource(R.string.anilist_phone_step_paste))
+                            TrackerQr(state.aniListEntryUrl, qrSize = 160.dp)
+                        }
+                    }
                 } else if (state.aniListEntryError) {
                     TrackerText(stringResource(R.string.anilist_no_network), error = true)
                 }

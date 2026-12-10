@@ -10,9 +10,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
@@ -107,7 +111,8 @@ fun HomeScreen(
     onContinueWatchingStartFromBeginning: (ContinueWatchingItem) -> Unit = onContinueWatchingClick,
     onContinueWatchingPlayManually: (ContinueWatchingItem) -> Unit = onContinueWatchingClick,
     onNavigateToCatalogSeeAll: (String, String, String) -> Unit = { _, _, _ -> },
-    onNavigateToFolderDetail: (String, String) -> Unit = { _, _ -> }
+    onNavigateToFolderDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenSettings: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val homeVodActions = com.nuvio.tv.livetv.home.LocalHomeVodActions.current
@@ -329,16 +334,10 @@ fun HomeScreen(
                 if (!homeStableGateReleased) {
                     Unit
                 } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.home_no_addons),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = NuvioTheme.colors.TextSecondary
-                        )
-                    }
+                    HomeEmptyState(
+                        text = stringResource(R.string.home_no_addons),
+                        onOpenSettings = onOpenSettings
+                    )
                 }
             }
 
@@ -346,16 +345,10 @@ fun HomeScreen(
                 if (!homeStableGateReleased) {
                     Unit
                 } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.home_no_catalog_addons),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = NuvioTheme.colors.TextSecondary
-                        )
-                    }
+                    HomeEmptyState(
+                        text = stringResource(R.string.home_no_catalog_addons),
+                        onOpenSettings = onOpenSettings
+                    )
                 }
             }
 
@@ -372,16 +365,10 @@ fun HomeScreen(
                 if (!homeStableGateReleased) {
                     Unit
                 } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.web_no_catalogs),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = NuvioTheme.colors.TextSecondary
-                        )
-                    }
+                    HomeEmptyState(
+                        text = stringResource(R.string.web_no_catalogs),
+                        onOpenSettings = onOpenSettings
+                    )
                 }
             }
 
@@ -687,6 +674,44 @@ fun HomeScreen(
             onConfirm = viewModel::confirmPosterListPickerRemoval,
             onDismiss = viewModel::cancelPosterListPickerRemoval
         )
+    }
+}
+
+/**
+ * Home with nothing to show (no add-ons, or none with catalogs): the message plus a focused
+ * way out. Without the button this screen is a dead end — no sidebar, no focusable item, and
+ * no way to reach Settings to add an add-on or send a debug report.
+ */
+@Composable
+private fun HomeEmptyState(text: String, onOpenSettings: () -> Unit) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge,
+            color = NuvioTheme.colors.TextSecondary
+        )
+        Spacer(modifier = Modifier.height(NuvioTheme.spacing.lg))
+        Button(
+            onClick = onOpenSettings,
+            modifier = Modifier.focusRequester(focusRequester),
+            colors = ButtonDefaults.colors(
+                containerColor = NuvioTheme.colors.BackgroundCard,
+                contentColor = NuvioTheme.colors.TextPrimary,
+                focusedContainerColor = NuvioTheme.colors.FocusBackground,
+                focusedContentColor = NuvioTheme.colors.Primary
+            ),
+            shape = ButtonDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md))
+        ) {
+            Text(stringResource(R.string.nav_settings))
+        }
     }
 }
 

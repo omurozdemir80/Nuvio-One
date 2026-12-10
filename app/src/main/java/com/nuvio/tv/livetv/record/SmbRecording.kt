@@ -3,6 +3,7 @@ package com.nuvio.tv.livetv.record
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.nuvio.tv.livetv.model.LiveTvLoadReport
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import jcifs.CIFSContext
@@ -124,7 +125,9 @@ internal object SmbSettings {
 }
 
 /** One cached SMB context per destination, so a recording doesn't reconnect for every file. */
-internal object SmbClient {    private val contexts = ConcurrentHashMap<String, CIFSContext>()
+internal object SmbClient {
+    private const val TAG = "SmbClient"
+    private val contexts = ConcurrentHashMap<String, CIFSContext>()
 
     /** How every connection here talks to a server: SMB2/3, plain NTLM, no SMB1 probe. */
     private fun smbProperties(): Properties = Properties().apply {
@@ -189,19 +192,27 @@ internal object SmbClient {    private val contexts = ConcurrentHashMap<String, 
         if (free > 0) "Connected. ${RecordingStorage.sizeLabel(free)} free." else "Connected."
     }.onFailure { Log.w("SmbClient", "connection test failed", it) }
 
-    fun upload(config: SmbConfig, local: File, relative: String) {
+    fun upload(config: SmbConfig, local: File, relative: String, length: Long = local.length()) {
         val target = file(config, relative)
         target.parent?.takeIf { it.isNotBlank() }?.let { parent ->
             runCatching { SmbFile(parent, context(config)).mkdirs() }
         }
-        local.inputStream().use { input ->
-            target.openOutputStream().use { output ->
-                val buffer = ByteArray(256 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
-                }
+        if (relative.endsWith(".part", true)) {
+            // The joined file being written: the share's copy is appended to, never truncated,
+            // and a failed attempt resumes from the bytes that actually got there.
+            val existing = if (target.exists()) target.length() else null
+            RecordingUpload.copy(local, length, existing) { append -> target.openOutputStream(append) }
+        } else {
+            // Everything else is published whole under a staging name first, so a reader (this
+            // app's own remote scan included) never sees an empty or half-written file — above
+            // all info.json, whose absence makes a recording folder invisible.
+            val staging = file(config, "$relative.upload.tmp")
+            RecordingUpload.copy(local, length, null) { staging.openOutputStream() }
+            try {
+                staging.renameTo(target, true)
+            } catch (renameFailure: Exception) {
+                runCatching { target.delete() }
+                staging.renameTo(target)
             }
         }
     }
@@ -242,16 +253,90 @@ internal object SmbClient {    private val contexts = ConcurrentHashMap<String, 
         true
     }.getOrDefault(false)
 
-    fun deleteRecursively(config: SmbConfig, relative: String) {
-        val root = runCatching { file(config, relative) }.getOrNull() ?: return
-        if (!runCatching { root.exists() }.getOrDefault(false)) return
-        fun delete(resource: SmbFile) {
-            if (runCatching { resource.isDirectory }.getOrDefault(false)) {
-                runCatching { resource.listFiles() }.getOrDefault(emptyArray()).forEach(::delete)
+    /**
+     * Whether the folder is on the share: asked for directly, and else looked for in its parent's list (a share can
+     * answer one and not the other). The same address the uploads use ([file]), so the folder found is the one written.
+     */
+    private fun folderVisible(config: SmbConfig, clean: String, root: SmbFile): Boolean {
+        if (runCatching { root.exists() }.getOrDefault(false)) return true
+        val leaf = clean.substringAfterLast('/')
+        val parent = clean.substringBeforeLast('/', "")
+        return listDirs(config, parent).any { it.name.trimEnd('/') == leaf }
+    }
+
+    /**
+     * Removes a folder (and everything in it) from the share. Returns false when it could not be removed. A folder
+     * that is not on the share is counted as removed (there is nothing to delete), but only after it has been looked
+     * for a few times, since a share can be slow to show a folder it has just been given.
+     *
+     * Ported from the phone app, where this was diagnosed on the owner's share: the child
+     * objects that listFiles() returns lost the folder part of their path on that share, so
+     * recursing on them deleted in the share's root / nowhere and the folder stayed. Every
+     * file is therefore addressed by its full path from the share, as uploads are.
+     */
+    fun deleteRecursively(config: SmbConfig, relative: String): Boolean {
+        val clean = relative.trim('/')
+        if (clean.isEmpty()) return false
+        repeat(3) { attempt ->
+            val ok = runCatching {
+                val root = file(config, clean)
+                if (!folderVisible(config, clean, root)) {
+                    if (attempt < 2) error("SMB path not visible yet")
+                    Log.i(TAG, "SMB folder $clean is not on the share; nothing to delete")
+                    return true
+                }
+                Log.i(TAG, "SMB delete of $clean, attempt ${attempt + 1}: path ${root.path}")
+                fun delete(path: String): Boolean {
+                    val target = file(config, path)
+                    var success = true
+                    val leaf = path.substringAfterLast('/')
+                    if (runCatching { target.isDirectory }.getOrDefault(false)) {
+                        runCatching { target.list() }.getOrDefault(emptyArray())
+                            .forEach { raw ->
+                                // The share returns each child with this folder's name in front of it ("<folder>info.json"),
+                                // so the child is addressed by its own name, or the delete looks for a file that is not there.
+                                val trimmed = raw.trimEnd('/')
+                                val name = if (leaf.isNotEmpty() && trimmed.length > leaf.length && trimmed.startsWith(leaf)) {
+                                    trimmed.substring(leaf.length)
+                                } else {
+                                    trimmed
+                                }
+                                if (!delete("$path/$name")) success = false
+                            }
+                    }
+                    // A file still held open on the server can refuse the first delete; it is tried once more after a moment.
+                    val removed = runCatching { target.delete(); true }.recoverCatching { first ->
+                        // Counts as deleted only when the path is really gone; a "cannot find" while it still exists is a failure.
+                        if (first.message?.contains("cannot find", ignoreCase = true) == true &&
+                            !runCatching { target.exists() }.getOrDefault(true)
+                        ) {
+                            Log.i(TAG, "SMB path $path is gone from the share")
+                            return@recoverCatching true
+                        }
+                        Log.w(TAG, "SMB delete of $path failed (${first.message}); trying again")
+                        Thread.sleep(500L)
+                        target.delete()
+                        true
+                    }.getOrElse { failure ->
+                        Log.w(TAG, "Could not delete SMB file $path: ${failure.javaClass.simpleName} ${failure.message}", failure)
+                        false
+                    }
+                    if (!removed) success = false
+                    return success
+                }
+                val deleted = delete(clean)
+                // A delete that reports success while the folder is still on the share is a failure, not a success.
+                val stillThere = runCatching { file(config, clean).exists() }.getOrDefault(false)
+                Log.i(TAG, "SMB delete of $clean finished: deleted=$deleted, still on share=$stillThere")
+                if (stillThere) false else deleted
+            }.getOrElse { failure ->
+                Log.w(TAG, "SMB delete of $relative failed: ${failure.message}", failure)
+                false
             }
-            runCatching { resource.delete() }
+            if (ok) return true
+            if (attempt < 2) runCatching { Thread.sleep(500L) }
         }
-        delete(root)
+        return false
     }
 
     fun freeBytes(config: SmbConfig): Long =
@@ -373,10 +458,12 @@ internal class SmbMirror(
         private set
     @Volatile var lastProblem: String? = null
         private set
+    private var lastLoggedProblem: String? = null
 
     fun start() {
         if (running) return
         running = true
+        LiveTvLoadReport.add("SMB mirror started on ${config.share}: ${localDir.name} to ${remoteDir}")
         thread = kotlin.concurrent.thread(name = "smb-mirror", isDaemon = true) {
             while (running) {
                 sync(final = false)
@@ -387,41 +474,81 @@ internal class SmbMirror(
 
     fun stop() {
         running = false
-        runCatching { thread?.join(5_000L) }
-        thread = null
+        val t = thread
+        runCatching { t?.join(5_000L) }
+        if (t?.isAlive != true) thread = null
+    }
+
+    /** Stops the mirror thread and waits (up to [timeoutMs]) for it to actually exit; false if it is still going. */
+    fun stopAndWait(timeoutMs: Long): Boolean {
+        running = false
+        val t = thread
+        runCatching { t?.join(timeoutMs) }
+        val alive = t?.isAlive == true
+        if (!alive) thread = null
+        return !alive
     }
 
     /** Uploads the last files, then removes media from the local staging folder. */
     fun finish(): Boolean {
         stop()
-        return sync(final = true)
+        val ok = sync(final = true)
+        LiveTvLoadReport.add(
+            "SMB mirror finished on ${config.share}: " + (if (ok) "everything uploaded" else "NOT everything uploaded (${lastProblem ?: "folder missing"})") +
+                "; ${uploaded.size} files, ${uploadedBytes / 1024 / 1024} MB on the share"
+        )
+        return ok
     }
 
     private fun sync(final: Boolean): Boolean = synchronized(syncLock) {
         if (!localDir.isDirectory) return@synchronized false
         val files = localDir.walkTopDown().filter { it.isFile }
-            // The joined file is written under ".part" until it is finished, so it is uploaded
-            // once, whole, at the end rather than a growing file over and over.
+            // The joined ".part" file is mirrored incrementally (append-only, see upload);
+            // temporary files never are. Media goes first, then the join index, then the
+            // playlists, and info.json last: a folder only becomes visible to a scan once
+            // its metadata is there complete.
             .filter { !it.name.endsWith(".tmp", true) }
-            .sortedBy { if (it.name == "info.json") 1 else 0 }
+            .sortedBy { file ->
+                when {
+                    file.name == "info.json" -> 3
+                    file.name.endsWith(".m3u8", true) -> 2
+                    file.name.endsWith(".idx", true) -> 1
+                    else -> 0
+                }
+            }
             .toList()
         if (files.isEmpty()) return@synchronized true
         var ok = true
         for (file in files) {
+            // Stopped (delete/finish): a background pass must not upload anything more.
+            if (!final && !running) return@synchronized false
             val relative = file.relativeTo(localDir).invariantSeparatorsPath
             if (relative.isBlank() || relative.contains("..")) continue
+            // The join may have folded this piece away since the snapshot was taken. While
+            // recording that is not a failure: the piece is already inside the joined file.
+            if (!file.isFile && !final) continue
             val stamp = file.length() to file.lastModified()
             val same = uploaded[relative] == stamp
             if (!same) {
                 try {
-                    SmbClient.upload(config, file, remoteDir + relative)
+                    SmbClient.upload(config, file, remoteDir + relative, stamp.first)
                     uploaded[relative] = stamp
                     uploadedBytes = uploaded.values.sumOf { it.first }
+                    if (lastProblem != null) LiveTvLoadReport.add("SMB uploads working again ($relative)")
                     lastProblem = null
+                    // The first file that gets through says the share is reachable (not one line per file).
+                    if (uploaded.size == 1) LiveTvLoadReport.add("SMB first upload ok: $relative (${file.length() / 1024} KB)")
                     onUploaded(uploadedBytes)
                 } catch (failure: Exception) {
+                    // Folded into the joined file mid-upload: gone here, safe on the share.
+                    if (!final && !file.isFile) continue
                     ok = false
                     lastProblem = failure.message ?: failure.javaClass.simpleName
+                    // Retried every couple of seconds: say it once per distinct problem.
+                    if (lastProblem != lastLoggedProblem) {
+                        lastLoggedProblem = lastProblem
+                        LiveTvLoadReport.add("SMB upload failed for $relative: $lastProblem")
+                    }
                     onProblem(lastProblem.orEmpty())
                     break
                 }
@@ -431,8 +558,9 @@ internal class SmbMirror(
         // too: otherwise the share keeps the segments the join replaced. Metadata is never
         // removed — the recording still needs its details, playlists and index. A ".part" left
         // behind by a joined file that has since been renamed goes the same way, or the share
-        // ends up with both the finished file and a half-written twin.
-        if (ok) {
+        // ends up with both the finished file and a half-written twin. Only at the end, and
+        // only when everything uploaded: mid-recording the share copy is the backup.
+        if (ok && final) {
             val here = files.map { it.relativeTo(localDir).invariantSeparatorsPath }.toSet()
             for (gone in uploaded.keys.filter { it !in here && (isPiece(it) || isStaleInProgress(it)) }) {
                 runCatching { SmbClient.delete(config, remoteDir + gone) }

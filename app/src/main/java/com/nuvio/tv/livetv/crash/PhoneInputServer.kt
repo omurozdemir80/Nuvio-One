@@ -18,14 +18,21 @@ object PhoneInputServer {
     }
 
     /** Null when there's no home network. [onValue] is called (on a background thread) with what was sent. */
-    fun start(title: String, prompt: String, placeholder: String, onValue: (String) -> Unit): Handle? {
+    fun start(
+        title: String,
+        prompt: String,
+        placeholder: String,
+        brandLogoDataUri: String? = null,
+        heroSvg: String? = null,
+        onValue: (String) -> Unit
+    ): Handle? {
         val ip = localAddress() ?: return null
         val server = bind() ?: return null
         val token = randomToken()
         Thread {
             while (!server.isClosed) {
                 val client = try { server.accept() } catch (e: Exception) { break }
-                Thread { serve(client, token, title, prompt, placeholder, onValue) }.apply { isDaemon = true; start() }
+                Thread { serve(client, token, title, prompt, placeholder, brandLogoDataUri, heroSvg, onValue) }.apply { isDaemon = true; start() }
             }
         }.apply { isDaemon = true; name = "phone-input"; start() }
         return Handle("http://$ip:${server.localPort}/$token", server)
@@ -52,7 +59,16 @@ object PhoneInputServer {
         (found.firstOrNull { it.first.startsWith("wlan") || it.first.startsWith("eth") } ?: found.firstOrNull())?.second
     }.getOrNull()
 
-    private fun serve(client: Socket, token: String, title: String, prompt: String, placeholder: String, onValue: (String) -> Unit) {
+    private fun serve(
+        client: Socket,
+        token: String,
+        title: String,
+        prompt: String,
+        placeholder: String,
+        brandLogoDataUri: String?,
+        heroSvg: String?,
+        onValue: (String) -> Unit
+    ) {
         runCatching {
             client.use { c ->
                 c.soTimeout = 5_000
@@ -64,12 +80,12 @@ object PhoneInputServer {
                 val query = target.substringAfter('?', "")
                 val out = c.getOutputStream()
                 val html: String? = when (path) {
-                    token -> page(title, prompt, placeholder, null)
+                    token -> page(title, prompt, placeholder, null, brandLogoDataUri, heroSvg)
                     "$token/send" -> {
                         val v = query.split('&').firstOrNull { it.startsWith("v=") }?.substringAfter("v=")
                             ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }?.trim().orEmpty()
                         if (v.isNotEmpty()) onValue(v)
-                        page(title, prompt, placeholder, if (v.isNotEmpty()) "Sent. Look at your TV." else "Nothing to send.")
+                        page(title, prompt, placeholder, if (v.isNotEmpty()) "Sent. Look at your TV." else "Nothing to send.", brandLogoDataUri, heroSvg)
                     }
                     else -> null
                 }
@@ -92,7 +108,18 @@ object PhoneInputServer {
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
-    private fun page(title: String, prompt: String, placeholder: String, msg: String?): String = """<!doctype html>
+    private fun page(
+        title: String,
+        prompt: String,
+        placeholder: String,
+        msg: String?,
+        brandLogoDataUri: String? = null,
+        heroSvg: String? = null
+    ): String {
+        // Nuvio One logo for the top-left corner, and an optional hero (the AniList mark) above the field.
+        val brandHtml = brandLogoDataUri?.let { "<img class=\"brand\" src=\"$it\" alt=\"Nuvio One\">" }.orEmpty()
+        val heroHtml = heroSvg?.let { "<div class=\"hero\">$it</div>" }.orEmpty()
+        return """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <style>
@@ -102,13 +129,20 @@ p{color:#aaa;font-size:15px;margin:6px 0 14px}
 input{width:100%;box-sizing:border-box;font-size:17px;padding:14px;border-radius:10px;border:1px solid #333;background:#1b1b1f;color:#eee}
 button{margin-top:12px;font-size:18px;padding:14px 22px;border:0;border-radius:10px;background:#fff;color:#111;font-weight:600;width:100%}
 #msg{color:#7f7;font-size:16px;margin-top:14px}
+.top{display:flex;align-items:center;margin-bottom:10px}
+.brand{height:40px;width:40px;border-radius:8px}
+.hero{display:flex;justify-content:center;margin:14px 0 6px}
+.hero svg{width:96px;height:96px}
 </style></head><body>
+<div class="top">$brandHtml</div>
 <h1>${esc(title)}</h1>
 <p>${esc(prompt)}</p>
+$heroHtml
 <form action="send" method="get" onsubmit="this.action=location.pathname.replace(/\/send$/,'').replace(/\/$/,'')+'/send'">
 <input name="v" placeholder="${esc(placeholder)}" autocomplete="off" autocapitalize="off" autocorrect="off" inputmode="url">
 <button type="submit">Send to TV</button>
 </form>
 <div id="msg">${esc(msg ?: "")}</div>
 </body></html>"""
+    }
 }

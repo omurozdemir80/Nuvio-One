@@ -89,6 +89,28 @@ object BackgroundWork {
     /** Where an automatic update runs: the [quiet] threads, and everything it calls knows it (see [cpu]). */
     val quietUpdate: kotlin.coroutines.CoroutineContext get() = quiet + QuietMark()
 
+    /** True for work started by an automatic update, including the start-up load (see [quietUpdate]). */
+    suspend fun isAutomatic(): Boolean = kotlinx.coroutines.currentCoroutineContext()[QuietMark] != null
+
+    /**
+     * Automatic work (start-up load, scheduled updates) waits while a movie or episode plays in
+     * Nuvio's player. Its big channel and guide reads allocate hundreds of MB; during playback that
+     * kept the heap full and the video stalled on garbage collection (the sound carried on).
+     */
+    suspend fun awaitIfAutomatic() {
+        if (isAutomatic()) awaitOnDemandIdle()
+    }
+
+    /**
+     * For a line-by-line reader that can't suspend: waits while a movie or episode plays. Only call
+     * it from automatic work; the caller checks [isAutomatic] first. Checked every quarter second.
+     */
+    fun holdWhileOnDemandPlayingBlocking() {
+        while (onDemandPlaying.value) {
+            try { Thread.sleep(250) } catch (_: InterruptedException) { return }
+        }
+    }
+
     /**
      * Where the heavy reading in an update (playlists into channels, guide files into the guide)
      * runs: on the [quiet] threads when an automatic update asked for it, otherwise the usual ones.

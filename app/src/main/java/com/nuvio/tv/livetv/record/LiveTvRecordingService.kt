@@ -166,6 +166,9 @@ class LiveTvRecordingService : Service() {
                     .apply { setReferenceCounted(false); acquire(12 * 60 * 60 * 1000L) }
             }.getOrNull()
         }
+        // The wake lock times out after 12 h (and a lock can be dropped): take it again on
+        // the next start rather than recording the rest of the way unprotected.
+        wakeLock?.takeIf { !it.isHeld }?.let { runCatching { it.acquire(12 * 60 * 60 * 1000L) } }
         if (wifiLock == null) {
             wifiLock = runCatching {
                 @Suppress("DEPRECATION")
@@ -174,7 +177,10 @@ class LiveTvRecordingService : Service() {
                     .apply { setReferenceCounted(false); acquire() }
             }.getOrNull()
         }
-        return START_NOT_STICKY
+        wifiLock?.takeIf { !it.isHeld }?.let { runCatching { it.acquire() } }
+        // Sticky: if the system kills this service mid-recording it is recreated (with a null
+        // intent) and goes back to the foreground instead of staying dead.
+        return START_STICKY
     }
 
     override fun onDestroy() {

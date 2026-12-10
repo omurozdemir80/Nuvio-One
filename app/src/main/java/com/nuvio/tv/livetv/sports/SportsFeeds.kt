@@ -10,6 +10,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import com.nuvio.tv.livetv.data.ForkHttp
+import com.nuvio.tv.livetv.model.LiveTvLoadReport
 
 /** A goal, touchdown or basket worth listing on the game page. */
 data class ScoringPlay(val clock: String, val teamAbbr: String?, val text: String, val awayScore: String?, val homeScore: String?)
@@ -32,12 +33,31 @@ internal class SportsFeeds {
         .retryOnConnectionFailure(true)
         .build()
 
+    /** True while ESPN is refusing this device (see [get]): callers use the shared file instead. */
+    fun espnRefusedRecently(): Boolean = System.currentTimeMillis() < espnRefusedUntil
+
     private fun get(url: String): String {
+        val fromEspn = url.startsWith(ESPN)
+        // Once ESPN refuses (403 or 429), stop asking for a while: every league used to ask again
+        // in every round, and the refusals were shown as a scores error even with scores saved.
+        if (fromEspn && System.currentTimeMillis() < espnRefusedUntil) throw java.io.IOException("ESPN refused requests a moment ago")
         val req = Request.Builder().url(url)
             .header("Accept", "application/json")
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
             .build()
         http.newCall(req).execute().use { r ->
+            if (fromEspn && (r.code == 403 || r.code == 429)) {
+                val now = System.currentTimeMillis()
+                if (espnRefusedAt == 0L) {
+                    espnRefusedAt = now
+                    LiveTvLoadReport.add("ESPN refused this TV (HTTP ${r.code}, ${url.substringAfter("sports/").substringBefore("?")}); direct ESPN calls pause 15 min")
+                }
+                espnRefusedUntil = now + ESPN_REFUSAL_PAUSE_MS
+            }
+            if (fromEspn && r.isSuccessful && espnRefusedAt != 0L) {
+                LiveTvLoadReport.add("ESPN answers again after ${(System.currentTimeMillis() - espnRefusedAt) / 60_000} min")
+                espnRefusedAt = 0L
+            }
             if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
             return r.body?.string() ?: throw java.io.IOException("empty answer")
         }
@@ -210,7 +230,10 @@ internal class SportsFeeds {
         return runCatching {
             val req = Request.Builder().url(url).header("Accept", "application/json").build()
             http.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@runCatching null
+                if (!r.isSuccessful) {
+                    reportSharedFailure("Shared scores file (${safeFileId(leagueId)}): HTTP ${r.code}")
+                    return@runCatching null
+                }
                 val body = r.body?.string() ?: return@runCatching null
                 val all = runCatching { JSONObject(body).optJSONObject("days") }.getOrNull()
                 if (all == null) { sharedMemo.remove(key); return@runCatching SharedDays(emptyMap(), false) }
@@ -229,6 +252,14 @@ internal class SportsFeeds {
                 SharedDays(out, false)
             }
         }.getOrNull()
+    }
+
+    /** Says a shared file (or the index) couldn't be had, at most once every 30 minutes. */
+    private fun reportSharedFailure(text: String) {
+        val now = System.currentTimeMillis()
+        if (now - sharedFailureLoggedAt < 30 * 60_000L) return
+        sharedFailureLoggedAt = now
+        LiveTvLoadReport.add(text)
     }
 
     /** Forget what [espnSharedRead] remembered for this league, so the next read is a full one. */
@@ -270,7 +301,10 @@ internal class SportsFeeds {
                 http.newCall(b.build()).execute().use { r ->
                     when {
                         r.code == 304 && again != null -> again
-                        !r.isSuccessful -> null
+                        !r.isSuccessful -> {
+                            reportSharedFailure("Ready-made sports index: HTTP ${r.code}")
+                            null
+                        }
                         else -> {
                             val parsed = parseCompactIndex(r.body?.string() ?: return@use null)
                             compactIndexEtag = if (parsed != null) r.header("ETag") else null
@@ -321,6 +355,13 @@ internal class SportsFeeds {
 
     companion object {
         private const val ESPN = "https://site.api.espn.com/apis/site/v2/sports/"
+        /** How long direct ESPN requests stay off after ESPN refuses one (403 or 429). */
+        private const val ESPN_REFUSAL_PAUSE_MS = 15 * 60_000L
+        @Volatile private var espnRefusedUntil = 0L
+        /** When the current run of ESPN refusals began (0 when ESPN is answering). */
+        @Volatile private var espnRefusedAt = 0L
+        /** Last time a failed ready-made index or shared file was reported (at most every 30 min). */
+        @Volatile private var sharedFailureLoggedAt = 0L
         const val DATA_URL = "https://raw.githubusercontent.com/zoga2o3-ops/nuvioone-sports-data/data/"
         const val WRESTLING_URL = DATA_URL + "wrestling.json"
         /** An event with a date only counts as over this long after that day began (the day and a late night). */

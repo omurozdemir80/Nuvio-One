@@ -43,7 +43,9 @@ import com.nuvio.tv.data.repository.TraktRelatedService
 import com.nuvio.tv.data.trailer.TrailerService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -105,8 +107,13 @@ class PlayerViewModel @Inject constructor(
     private val serverStreams: com.nuvio.tv.data.mediaserver.ServerStreams,
     partyRepository: com.nuvio.tv.core.party.PartyRepository,
     profileManager: com.nuvio.tv.core.profile.ProfileManager,
-    savedStateHandle: SavedStateHandle
+    savedStateHandle: SavedStateHandle,
+    themeDataStore: com.nuvio.tv.data.local.ThemeDataStore
 ) : ViewModel() {
+
+    /** Whether the older full-screen subtitle and audio pickers are on (Appearance settings). */
+    val legacyTrackMenus: StateFlow<Boolean> = themeDataStore.legacyTrackMenus
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
         // Release trailer player codec resources so the full-screen player can

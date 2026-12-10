@@ -154,7 +154,11 @@ class CurioHomePicks @Inject constructor(
             ) { _, rows, state, _ -> Triple(rows, state.reactions(), state.homeRowKeys()) }
                 .debounce(CURIO_HOME_DEBOUNCE_MS)
                 .collectLatest { (rows, reactions, keys) ->
+                    val t0 = System.currentTimeMillis()
                     _rows.value = buildRows(rows, reactions, keys)
+                    com.nuvio.tv.livetv.model.LiveTvLoadReport.add(
+                        "Curio Home: ranked in ${System.currentTimeMillis() - t0} ms"
+                    )
                 }
         }
     }

@@ -273,7 +273,13 @@ internal fun PlayerRuntimeController.initializePlayer(
                     "Tunneled playback skipped: media audio goes to USB (route=${currentAudioOutputRoute?.key})"
                 )
             }
-            val tunnelingActive = playerSettings.effectiveTunnelingEnabled && !tunnelingBlockedByUsbAudio
+            val tunnelingActive = (playerSettings.effectiveTunnelingEnabled ||
+                (forceTunnelingForStreamUrl == currentStreamUrl && playerSettings.isTunnelingCompatible)) &&
+                !tunnelingBlockedByUsbAudio &&
+                forceSoftwareVideoDecoderForStreamUrl != currentStreamUrl
+            currentTunnelingActive = tunnelingActive
+            currentIsTunnelingCompatible = playerSettings.isTunnelingCompatible
+            currentTunnelingBlockedByUsbAudio = tunnelingBlockedByUsbAudio
             if (rememberAudioDelayPerDeviceEnabled) {
                 applyStoredAudioDelayForCurrentRouteIfEnabled()
             }
@@ -448,6 +454,16 @@ internal fun PlayerRuntimeController.initializePlayer(
             rebufferCount = 0
             rebufferTotalMs = 0L
             rebufferStartedAtMs = 0L
+            droppedVideoFramesTotal = 0
+            renderedVideoFramesTotal = 0
+            surfaceChangeCount = 0
+            lastSurfaceSizeKey = null
+            currentDecoderIsSoftware = false
+            currentDecoderName = null
+            decoderFallbackPath = null
+            decoderErrorDiagnostic = null
+            currentDisplayModeLabel = null
+            currentAudioFormatLabel = null
 
             // Resolve effective DV7 mode — AUTO consults the display-capability policy.
             // The persisted enum stays as-is; only the runtime behavior is derived per playback.
@@ -474,7 +490,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 "displayHdr10=${result.displayHdr10} " +
                                 "displayHdr10Plus=${result.displayHdr10Plus} " +
                                 "codecDvheDtb=${result.codecSupportsDvheDtb} " +
+                                "codecDvheSt=${result.codecSupportsDvheSt} " +
                                 "bridgeReady=${result.bridgeReady} " +
+                                "manufacturer=${android.os.Build.MANUFACTURER} " +
+                                "model=${android.os.Build.MODEL} " +
                                 "api=${result.apiLevel} " +
                                 "host=${diagnosticHost}"
                     )
@@ -1603,6 +1622,15 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 currentDiagnostics = currentDiagnostics.copy(
                                     rebufferCount = rebufferCount,
                                     rebufferTotalMs = rebufferTotalMs,
+                                    droppedFrames = droppedVideoFramesTotal,
+                                    renderedFrames = renderedVideoFramesTotal,
+                                    tunnelingActive = currentTunnelingActive,
+                                    decoderIsSoftware = currentDecoderIsSoftware,
+                                    decoderFallback = decoderFallbackPath,
+                                    decoderErrorDiagnostic = decoderErrorDiagnostic,
+                                    displayMode = currentDisplayModeLabel,
+                                    audioFormat = currentAudioFormatLabel,
+                                    surfaceChangeCount = surfaceChangeCount,
                                     vodCacheStats = mediaSourceFactory.vodCacheStatsLabel(context)
                                 )
                                 val endDiagnostics = currentDiagnostics
@@ -1874,6 +1902,14 @@ internal fun PlayerRuntimeController.initializePlayer(
                             return
                         }
 
+                        // Amlogic AVC decoders can fail allocating output buffers
+                        // (InsufficientResources after DynamicANWBuffer); one tunneled rebuild
+                        // routes around that allocation before the software rescue below.
+                        // Gated to that decoder + error signature inside the helper.
+                        if (tryTunnelingVideoDecoderFallback(error, currentPosition, userPausedManually)) {
+                            return
+                        }
+
                         // A hardware video decoder that failed (or lost its resources) gets one
                         // software-decoder rebuild before the error screen. Resource reclaim is
                         // first given a normal retry, since another app may have taken the codec
@@ -1907,6 +1943,15 @@ internal fun PlayerRuntimeController.initializePlayer(
                         val errorDiagnostics = currentDiagnostics.copy(
                             rebufferCount = rebufferCount,
                             rebufferTotalMs = rebufferTotalMs,
+                            droppedFrames = droppedVideoFramesTotal,
+                            renderedFrames = renderedVideoFramesTotal,
+                            tunnelingActive = currentTunnelingActive,
+                            decoderIsSoftware = currentDecoderIsSoftware,
+                            decoderFallback = decoderFallbackPath,
+                            decoderErrorDiagnostic = decoderErrorDiagnostic,
+                            displayMode = currentDisplayModeLabel,
+                            audioFormat = currentAudioFormatLabel,
+                            surfaceChangeCount = surfaceChangeCount,
                             result = "Error: $detailedError"
                         )
                         lastPlaybackDiagnosticsForReport = errorDiagnostics
@@ -1984,6 +2029,12 @@ internal fun PlayerRuntimeController.initializePlayer(
                         output: Any,
                         renderTimeMs: Long
                     ) {
+                        currentDisplayModeLabel = runCatching {
+                            val mode = currentHostActivity()?.window?.decorView?.display?.mode
+                                ?: return@runCatching currentDisplayModeLabel
+                            "${mode.physicalWidth}x${mode.physicalHeight}@" +
+                                String.format(java.util.Locale.US, "%.2f", mode.refreshRate)
+                        }.getOrDefault(currentDisplayModeLabel)
                         playbackAnalyticsDiagnostics.onRenderedFirstFrame(eventTime)
                     }
 
@@ -1998,6 +2049,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                         initializationDurationMs: Long
                     ) {
                         currentDiagnostics = currentDiagnostics.copy(dv81DecoderName = decoderName)
+                        currentDecoderIsSoftware = isSoftwareVideoDecoderName(decoderName, softwareOnlyDecoderNames)
+                        currentDecoderName = decoderName
                         playbackAnalyticsDiagnostics.onVideoDecoderInitialized(
                             eventTime = eventTime,
                             decoderName = decoderName,
@@ -2037,6 +2090,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         droppedFrames: Int,
                         elapsedMs: Long
                     ) {
+                        droppedVideoFramesTotal += droppedFrames.coerceAtLeast(0)
                         playbackAnalyticsDiagnostics.onDroppedVideoFrames(eventTime, droppedFrames, elapsedMs)
                     }
 
@@ -2053,7 +2107,16 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onVideoDisabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
+                        renderedVideoFramesTotal = decoderCounters.renderedOutputBufferCount
+                        droppedVideoFramesTotal = maxOf(droppedVideoFramesTotal, decoderCounters.droppedBufferCount)
                         playbackAnalyticsDiagnostics.onVideoDisabled(eventTime, decoderCounters)
+                    }
+
+                    override fun onSurfaceSizeChanged(eventTime: AnalyticsListener.EventTime, width: Int, height: Int) {
+                        val key = "${width}x${height}"
+                        val last = lastSurfaceSizeKey
+                        if (last != null && last != key) surfaceChangeCount++
+                        lastSurfaceSizeKey = key
                     }
 
                     override fun onAudioDecoderInitialized(
@@ -2078,6 +2141,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                         format: Format,
                         decoderReuseEvaluation: DecoderReuseEvaluation?
                     ) {
+                        currentAudioFormatLabel = "${format.sampleMimeType ?: "?"} " +
+                            "ch=${format.channelCount} rate=${format.sampleRate} codecs=${format.codecs ?: "?"}"
                         playbackAnalyticsDiagnostics.onAudioInputFormatChanged(
                             eventTime = eventTime,
                             format = format,
@@ -3043,6 +3108,9 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
     val clickToFirstFrameMs = launchStartedAtElapsedMs
         ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }
         ?: -1L
+    // Shows in the debug report's recent log: time from the play request (OneTube: the OK press, which
+    // includes the stream lookup) to the first frame, and the part spent in the player itself.
+    Log.i("PlaybackStart", "first frame clickToFirstFrameMs=$clickToFirstFrameMs initToFirstFrameMs=$startupMs")
     val playbackSnapshot = playbackAnalyticsDiagnostics.snapshot(
         player = player,
         hasRenderedFirstFrame = true,
@@ -3137,6 +3205,15 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
         durationMs = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L,
         rebufferCount = rebufferCount,
         rebufferTotalMs = rebufferTotalMs,
+        droppedFrames = droppedVideoFramesTotal,
+        renderedFrames = renderedVideoFramesTotal,
+        tunnelingActive = currentTunnelingActive,
+        decoderIsSoftware = currentDecoderIsSoftware,
+        decoderFallback = decoderFallbackPath,
+        decoderErrorDiagnostic = decoderErrorDiagnostic,
+        displayMode = currentDisplayModeLabel,
+        audioFormat = currentAudioFormatLabel,
+        surfaceChangeCount = surfaceChangeCount,
         result = "Played"
     )
     lastPlaybackDiagnosticsForReport = finalDiagnostics

@@ -709,7 +709,7 @@ internal fun SubtitleSelectionOverlay(
         // Side drawer: the three rails sit in a translucent panel on the right; the video shows on the left.
         drawerEnd = true,
         overlayTint = Color.Black.copy(alpha = 0.08f),
-        contentPadding = PaddingValues(start = 160.dp, end = 24.dp, top = 24.dp, bottom = 24.dp)
+        contentPadding = PaddingValues(0.dp)
     ) {
         LaunchedEffect(visible) {
             if (!visible) return@LaunchedEffect
@@ -780,11 +780,10 @@ internal fun SubtitleSelectionOverlay(
         Column(
             verticalArrangement = Arrangement.Top,
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                // Sits close to the right edge, with a buffer above and below.
-                .padding(end = 8.dp, top = 24.dp, bottom = 40.dp)
-                .fillMaxHeight()
-                .background(Color(0xE0101014), RoundedCornerShape(16.dp))
+                // Full-screen classic picker: covers the whole screen, with no card edges or margins.
+                .fillMaxSize()
+                // About 20% opaque, so the video shows through behind the picker.
+                .background(Color(0x33101014))
                 .padding(NuvioTheme.spacing.md)
         ) {
             Text(

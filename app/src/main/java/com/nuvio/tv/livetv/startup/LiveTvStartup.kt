@@ -39,10 +39,16 @@ object LiveTvPreload {
         )
         // Matched profiles keep Nuvio's own settings the same (whether or not Live TV is used).
         runCatching { entry.profileMatchMirror().start() }
-        // Reading the saved channel list and guide is quick and only uses storage, so it starts
-        // almost straight away, as the app opens. Checking for updates (network, heavy) waits
-        // until the app has settled.
-        kotlinx.coroutines.delay(300)
+        // Opening straight on Live TV: nothing to wait for. Otherwise Home (the first screen) draws
+        // first, and the saved channel list and guide load after it, not during its loading: on a
+        // slow box that load took the CPU and memory Home needed (the app felt janky at start-up).
+        val startRoute = runCatching { StartPage.cachedRoute(context.applicationContext) }.getOrNull()
+        if (startRoute == com.nuvio.tv.ui.navigation.Screen.LiveTv.route) {
+            kotlinx.coroutines.delay(300)
+        } else {
+            AppSettled.awaitDrawn(maxWaitMs = 30_000)
+            kotlinx.coroutines.delay(10_000)
+        }
         val prefs = entry.liveTvPreferences()
         val settings = prefs.settings.first()
         val playlists = prefs.playlists.first()
