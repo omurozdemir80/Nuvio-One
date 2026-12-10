@@ -622,6 +622,10 @@ class PlayerRuntimeController(
     internal var betterSourceHintCount: Int = 0
     internal var betterSourceHintLastShownMs: Long = 0L
     internal var betterSourceMissingLogged: Boolean = false
+    /** Debrid-prepared replacements waiting for a coalesced flush (see replacePreparedSourceStream). */
+    internal val preparedReplacementBuffer: MutableList<Pair<com.nuvio.tv.domain.model.Stream, com.nuvio.tv.domain.model.Stream>> =
+        java.util.Collections.synchronizedList(mutableListOf())
+    internal var preparedReplacementFlushJob: kotlinx.coroutines.Job? = null
     internal var startupEngineFailoverTriggered: Boolean = false
     internal var runtimeInternalPlayerEngineOverride: InternalPlayerEngine? = null
     internal var resolvedAutoPlayerEngine: InternalPlayerEngine? = null

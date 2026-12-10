@@ -419,12 +419,37 @@ private fun PlayerRuntimeController.replacePreparedSourceStream(
     original: Stream,
     prepared: Stream
 ) {
+    // Debrid preparation reports links one by one; applying each as its own full-list
+    // copy flooded the UI with updates (and GC churn) while the panel was open.
+    // Coalesce into one flush every ~250 ms instead.
+    val shouldSchedule: Boolean
+    synchronized(preparedReplacementBuffer) {
+        preparedReplacementBuffer += original to prepared
+        shouldSchedule = preparedReplacementFlushJob?.isActive != true
+        if (shouldSchedule) {
+            preparedReplacementFlushJob = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                kotlinx.coroutines.delay(250)
+                flushPreparedReplacements()
+            }
+        }
+    }
+}
+
+private fun PlayerRuntimeController.flushPreparedReplacements() {
+    val batch: List<Pair<Stream, Stream>>
+    synchronized(preparedReplacementBuffer) {
+        if (preparedReplacementBuffer.isEmpty()) {
+            preparedReplacementFlushJob = null
+            return
+        }
+        batch = preparedReplacementBuffer.toList()
+        preparedReplacementBuffer.clear()
+    }
     _uiState.update { state ->
-        val updatedStreams = replacePreparedFlatStreams(
-            streams = state.sourceAllStreams,
-            original = original,
-            prepared = prepared
-        )
+        var updatedStreams = state.sourceAllStreams
+        for ((original, prepared) in batch) {
+            updatedStreams = replacePreparedFlatStreams(updatedStreams, original, prepared)
+        }
         if (updatedStreams == state.sourceAllStreams) {
             state
         } else {
@@ -438,6 +463,16 @@ private fun PlayerRuntimeController.replacePreparedSourceStream(
                 sourceFilteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
                     else fullFiltered.subList(0, pageEnd)
             )
+        }
+    }
+    synchronized(preparedReplacementBuffer) {
+        if (preparedReplacementBuffer.isNotEmpty() && preparedReplacementFlushJob?.isActive != true) {
+            preparedReplacementFlushJob = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                kotlinx.coroutines.delay(250)
+                flushPreparedReplacements()
+            }
+        } else {
+            preparedReplacementFlushJob = null
         }
     }
 }
