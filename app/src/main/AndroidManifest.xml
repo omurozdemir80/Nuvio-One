@@ -129,7 +129,8 @@
         <service
             android:name=".livetv.record.LiveTvRecordingService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
 
         <service
             android:name=".core.player.ExternalPlaybackKeepAliveService"

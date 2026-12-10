@@ -628,6 +628,7 @@ class LiveTvPlaybackController @Inject constructor(
     /** That recording's playlist of pieces on this box (for its seek thumbnails), or null. */
     @Volatile var savedRecordingPlaylist: java.io.File? = null
         private set
+    @Volatile private var savedRecordingUri: android.net.Uri? = null
 
     /**
      * Plays a recording from Recordings like a replay that's all on this box: the catch-up seek
@@ -642,6 +643,7 @@ class LiveTvPlaybackController @Inject constructor(
         recordingWatchFrom = -1L
         savedRecordingId = recordingId
         savedRecordingPlaylist = playlist
+        savedRecordingUri = uri
         replayLocal = true
         archiveStartPending = false
         leadSeekMs = 0L
@@ -680,14 +682,14 @@ class LiveTvPlaybackController @Inject constructor(
      */
     private fun reloadSavedRecording(atMs: Long) {
         val p = _player ?: return
-        val playlist = savedRecordingPlaylist ?: return
+        val uri = savedRecordingUri ?: return
         val id = savedRecordingId ?: return
         reconnectJob?.cancel()
         _state.value = _state.value.copy(error = null, isBuffering = true)
         recordingWatchFrom = -1L
         recordingSmoothSince = 0L
         p.stop()
-        p.setMediaSource(localRecordingSource(android.net.Uri.fromFile(playlist), 0L))
+        p.setMediaSource(localRecordingSource(uri, 0L))
         p.prepare()
         p.playWhenReady = true
         shiftJob?.cancel()
@@ -1283,6 +1285,7 @@ class LiveTvPlaybackController @Inject constructor(
         shiftStartPending = false
         savedRecordingId = null
         savedRecordingPlaylist = null
+        savedRecordingUri = null
         _ownTimeline.value = false
         if (fastLive != null || _shiftStartedAt.value != null) stopShift()
         if (_recordingPlayback.value != null) { _recordingPlayback.value = null; shiftJob?.cancel() }
@@ -1579,6 +1582,7 @@ class LiveTvPlaybackController @Inject constructor(
         activeAddonChannel = null
         savedRecordingId = null
         savedRecordingPlaylist = null
+        savedRecordingUri = null
         clearStarting()
         reconnectJob?.cancel()
         stopReplayCache()

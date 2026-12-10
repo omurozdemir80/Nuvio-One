@@ -63,6 +63,7 @@ class LiveTvRecorder @Inject constructor(
     val appContext: Context get() = context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
+    private val sessions = RecordingSessions()
     private val stopRequested = ConcurrentHashMap.newKeySet<String>()
     /** Ended here because the job didn't stop in time: when the job does end, it just goes quietly. */
     private val forced = ConcurrentHashMap.newKeySet<String>()
@@ -163,13 +164,24 @@ class LiveTvRecorder @Inject constructor(
 
     /**
      * The share is cleaned up too when a recording was on it (or tried to be), so a failed
-     * mirror doesn't leave half a folder behind.
+     * mirror doesn't leave half a folder behind. Blocking: returns whether the share folder
+     * is gone (or was never there), so a failed delete can be reported instead of silent.
      */
-    private fun deleteRemote(rec: LiveTvRecording) {
+    private fun deleteRemote(rec: LiveTvRecording): Boolean {
         val staging = RecordingStorage.smbStagingDir(context).absolutePath + File.separator
-        if (!rec.smb && !rec.dir.startsWith(staging)) return
-        val config = SmbSettings.load(context) ?: return
-        scope.launch { runCatching { SmbClient.deleteRecursively(config, rec.shareDir) } }
+        if (!rec.smb && !rec.dir.startsWith(staging)) return true
+        val config = SmbSettings.load(context) ?: run {
+            Log.w(TAG, "Deleting ${rec.id}: no SMB share set up, its share copy can't be removed")
+            return false
+        }
+        val removed = SmbClient.deleteRecursively(config, rec.shareDir)
+        if (!removed) {
+            Log.w(TAG, "Deleting ${rec.id}: SMB folder ${rec.shareDir} could not be removed")
+            com.nuvio.tv.livetv.model.LiveTvLoadReport.add(
+                "Recording \"${rec.title}\": deleted here, but its copy on the network share could not be removed"
+            )
+        }
+        return removed
     }
 
     /**
@@ -242,15 +254,15 @@ class LiveTvRecorder @Inject constructor(
             runCatching { onFinished(failed) }
             return failed
         }
+        sessions.start(rec)
         save(rec)
         update(rec)
         // One file per show: the index records where each piece went once they're joined. This
         // applies wherever the recording is kept, a USB drive or a share alike.
         JoinIndex.start(dir)
         startMirror(storage, rec, dir)
-        LiveTvRecordingService.start(context)
         if (finite) channel.sourceId?.let { catchupSources[id] = it }
-        jobs[id] = scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             // Accounts with one connection can refuse a new one while the old is still closing.
             if (startDelayMs > 0) delay(startDelayMs)
             try {
@@ -258,8 +270,18 @@ class LiveTvRecorder @Inject constructor(
                     stalkerStream?.let { ref -> { stalker.prepare(channel.sourceId, ref) } })
             } finally {
                 catchupSources.remove(id)
+                // The job ended without finalising (cancelled in its start delay, an error
+                // outside record()'s own handling): end it here rather than leave it marked
+                // recording with nothing making it.
+                if (sessions.get(id)?.isRecording == true && id !in deletedIds) forceFinish(id)
+                sessions.finish(id)
+                jobs.remove(id)
+                stopServiceIfIdle()
             }
         }
+        jobs[id] = job
+        LiveTvRecordingService.start(context)
+        job.start()
         val providerHost = runCatching { java.net.URL(url).host }.getOrNull() ?: "?"
         com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Recording \"$title\" on ${channel.name} until ${java.util.Date(stopAtMs)} (provider host $providerHost, job ${if (finite) "catch-up" else "live"})")
         return rec
@@ -273,11 +295,17 @@ class LiveTvRecorder @Inject constructor(
         }
     }
 
+    /** A share-scan entry: its dir is a placeholder with no files here, unlike our own recordings. */
+    private fun isRemotePlaceholder(rec: LiveTvRecording): Boolean =
+        rec.dir.startsWith(File(context.filesDir, "recordings_remote").absolutePath + File.separator)
+
     /** Stops a recording now (what's recorded is kept). */
     fun stop(id: String) {
-        // A remote recording belongs to another TV; don't fake-stop it here.
+        // A remote recording belongs to another TV; don't fake-stop it here. Ours is identified
+        // by its local folder: a recording made here whose job has ended but whose entry still
+        // says RECORDING is stuck, not remote — stop it here (forceFinish below settles it).
         val remote = _recordings.value.firstOrNull { it.id == id }
-        if (remote != null && remote.smb && remote.isRecording &&
+        if (remote != null && remote.smb && remote.isRecording && isRemotePlaceholder(remote) &&
             !jobs.containsKey(id) && !mirrors.containsKey(id)
         ) {
             LiveTvNotice.show("This recording is being made on another device; stop it there")
@@ -302,7 +330,7 @@ class LiveTvRecorder @Inject constructor(
     }
 
     private fun forceFinish(id: String) {
-        val latest = _recordings.value.firstOrNull { it.id == id } ?: return
+        val latest = sessions.get(id) ?: _recordings.value.firstOrNull { it.id == id } ?: return
         com.nuvio.tv.livetv.model.LiveTvLoadReport.add(
             "Recording \"${latest.title}\": still recording 4 s after stop; ending it here (job running=${jobs.containsKey(id)})"
         )
@@ -338,7 +366,7 @@ class LiveTvRecorder @Inject constructor(
     fun delete(id: String) {
         deletedIds += id
         val before = _recordings.value.firstOrNull { it.id == id }
-        if (before != null && before.smb && before.isRecording && !jobs.containsKey(id)) {
+        if (before != null && before.smb && before.isRecording && isRemotePlaceholder(before) && !jobs.containsKey(id)) {
             LiveTvNotice.show("This recording is being made on another device; stop it there first")
             return
         }
@@ -347,9 +375,19 @@ class LiveTvRecorder @Inject constructor(
         val rec = _recordings.value.firstOrNull { it.id == id }
         _recordings.value = _recordings.value.filterNot { it.id == id }
         rec?.let { r ->
-            mirrors.remove(id)?.stop()
-            deleteRemote(r)
-            scope.launch { runCatching { File(r.dir).deleteRecursively() } }
+            // In order, on one IO thread: let the mirror thread exit (it must not upload the
+            // folder back after it is deleted) and the job's finalisation finish, then remove
+            // the share copy, then the local folder.
+            val mirror = mirrors.remove(id)
+            val job = jobs[id]
+            scope.launch {
+                mirror?.stopAndWait(120_000L)
+                runCatching { job?.join() }
+                if (!deleteRemote(r)) {
+                    LiveTvNotice.show("\"${r.title}\" is deleted here, but its copy on the network share could not be removed. Delete it from the share.")
+                }
+                runCatching { File(r.dir).deleteRecursively() }
+            }
         }
         stopServiceIfIdle()
     }
@@ -637,7 +675,7 @@ class LiveTvRecorder @Inject constructor(
 
     /** Changes when a running recording stops. */
     fun extend(id: String, stopAtMs: Long) {
-        val rec = _recordings.value.firstOrNull { it.id == id } ?: return
+        val rec = sessions.get(id) ?: _recordings.value.firstOrNull { it.id == id } ?: return
         val r = rec.copy(stopAtMs = stopAtMs)
         save(r); update(r)
     }
@@ -810,7 +848,7 @@ class LiveTvRecorder @Inject constructor(
                     return@run
                 }
                 val byHand = rec.id in stopRequested
-                val latest = _recordings.value.firstOrNull { it.id == rec.id } ?: rec
+                val latest = sessions.get(rec.id) ?: rec
                 val hasPieces = playlistFileOf(dir).exists()
                 val incompleteArchive = resolveStream != null && finite && !byHand && expectedSec != null && latest.durationSec < expectedSec - SHORT_SLACK_SEC
                 if (hasPieces) ensureEnded(playlistFileOf(dir))
@@ -869,18 +907,18 @@ class LiveTvRecorder @Inject constructor(
         }
     }
 
-    private fun currentStop(id: String): Long = _recordings.value.firstOrNull { it.id == id }?.stopAtMs ?: 0L
+    private fun currentStop(id: String): Long = sessions.get(id)?.stopAtMs ?: 0L
 
     /** Shows what's going wrong while it's still recording (Recordings shows it under the title). */
     private fun noteProblem(rec: LiveTvRecording, problem: String?): LiveTvRecording {
-        val latest = _recordings.value.firstOrNull { it.id == rec.id } ?: rec
+        val latest = sessions.get(rec.id) ?: rec
         val r = latest.copy(problem = problem)
         update(r)
         return r
     }
 
     private fun progress(rec: LiveTvRecording, durationSec: Double, size: Long): LiveTvRecording {
-        val latest = _recordings.value.firstOrNull { it.id == rec.id } ?: rec
+        val latest = sessions.get(rec.id) ?: rec
         val r = latest.copy(durationSec = durationSec, sizeBytes = size, problem = if (durationSec > latest.durationSec) null else latest.problem)
         save(r); update(r)
         return r
@@ -1034,6 +1072,9 @@ class LiveTvRecorder @Inject constructor(
     private fun dirSize(dir: File): Long = runCatching { dir.listFiles()?.sumOf { it.length() } ?: 0L }.getOrDefault(0L)
 
     private fun save(rec: LiveTvRecording) {
+        // Never write a deleted recording back to life, nor a still-"recording" copy over
+        // the finished one forceFinish saved.
+        if (rec.id in deletedIds || (rec.isRecording && rec.id in forced)) return
         runCatching {
             val dir = File(rec.dir).apply { mkdirs() }
             val tmp = File(dir, "info.json.tmp")
@@ -1042,6 +1083,7 @@ class LiveTvRecorder @Inject constructor(
             if (!tmp.renameTo(f)) { tmp.copyTo(f, overwrite = true); tmp.delete() }
         }.onFailure {
             // Silent before: a failed write left info.json saying RECORDING with nothing to say why.
+            Log.w(TAG, "Recording ${rec.id}: its info couldn't be saved", it)
             com.nuvio.tv.livetv.model.LiveTvLoadReport.add(
                 "Recording \"${rec.title}\": its info couldn't be saved (${it.javaClass.simpleName}: ${(it.message ?: "").take(120)})"
             )
@@ -1050,6 +1092,8 @@ class LiveTvRecorder @Inject constructor(
 
     @Synchronized
     private fun update(rec: LiveTvRecording) {
+        if (rec.id in deletedIds || (rec.isRecording && rec.id in forced)) return
+        sessions.update(rec)
         val list = _recordings.value.filterNot { it.id == rec.id } + rec
         _recordings.value = list.sortedByDescending { it.startedAtMs }
     }
@@ -1103,6 +1147,7 @@ class LiveTvRecorder @Inject constructor(
         folders.distinctBy { it.absolutePath }.flatMap { root -> root.listFiles()?.filter { it.isDirectory }.orEmpty() }.forEach { d ->
             val info = File(d, "info.json")
             val rec = runCatching { LiveTvRecording.fromJson(JSONObject(info.readText()), d.absolutePath) }.getOrNull() ?: return@forEach
+            if (sessions.get(rec.id) != null) return@forEach
             if (rec.isRecording && !jobs.containsKey(rec.id)) {
                 // Diagnostics: a recording still marked as recording with no job here. If the app process began
                 // after the recording did, the process was restarted during it; otherwise the job was lost.
@@ -1114,21 +1159,22 @@ class LiveTvRecorder @Inject constructor(
                     "Recording \"${rec.title}\" was still marked recording at startup: app process began ${if (processStart > 0) clock.format(java.util.Date(processStart)) else "?"}, recording began ${clock.format(java.util.Date(rec.startedAtMs))}, jobs here: ${jobs.size}, this one has a job=${jobs.containsKey(rec.id)}, listed in memory=${_recordings.value.any { it.id == rec.id }}, stop was asked=${rec.id in stopRequested}"
                 )
                 Log.w("LiveTvRecorder", "Recording ${rec.id} still marked recording at startup (process began ${processStart})")
-                // This process starting after the recording began means the process that was
-                // making it died: finished here and now, short or not. The same process finding
-                // no job means the job ended here and this copy still says RECORDING (the
-                // mirror's staging copy can lag the finished folder): settle it only once its
-                // scheduled stop and the final upload grace have passed, or a completed
-                // recording gets stamped "app closed" anyway.
-                val restarted = processStart > 0L && processStart > rec.startedAtMs
-                val settled = if (restarted) {
+                // No session and no job here (checked above): nothing in this process is making
+                // this recording, so a folder still saying RECORDING is stuck — its job ended
+                // without the final write landing (reported from a device: stopped by hand, then
+                // the entry refused Stop as "made on another device"). Settle it now rather than
+                // at its scheduled stop: a stop asked for in this process keeps no app-closed
+                // note; anything else gets the interruption note only when it is actually short.
+                val settled = if (rec.id in stopRequested) {
+                    rec.copy(
+                        status = RecordingStatus.DONE,
+                        endedAtMs = rec.endedAtMs ?: System.currentTimeMillis(),
+                        problem = rec.problem
+                    )
+                } else {
                     RecordingMedia.afterInterruption(rec)
-                } else {
-                    RecordingMedia.settledAfterReRead(rec, isRecordingHere = false)
                 }
-                if (settled == null) {
-                    out += rec
-                } else {
+                run {
                     val playlist = playlistFileOf(d)
                     val fixed = if (playlist.exists()) {
                         ensureEnded(playlist)
@@ -1162,13 +1208,15 @@ class LiveTvRecorder @Inject constructor(
         }
         // A recording that is only running in memory must never be written back over what the
         // folders say: that is how a stopped show kept reading as RECORDING NOW.
-        val running = _recordings.value.filter { it.isRecording && jobs.containsKey(it.id) }
-        _recordings.value = (out.filterNot { o -> running.any { it.id == o.id } } + running).sortedByDescending { it.startedAtMs }
+        synchronized(this) {
+            val running = sessions.snapshot()
+            _recordings.value = (out.filterNot { o -> running.any { it.id == o.id } || o.id in deletedIds } + running.filterNot { it.id in deletedIds })
+                .sortedByDescending { it.startedAtMs }
+        }
         refreshRemote()
     }
 
     @Volatile private var remoteScanAt = 0L
-    private val remoteIds = HashSet<String>()
 
     /**
      * Recordings made on another device are complete folders on the share, but this TV only knew
@@ -1181,19 +1229,14 @@ class LiveTvRecorder @Inject constructor(
         if (!force && now - remoteScanAt < 30_000) return
         remoteScanAt = now
         scope.launch {
-            val scanned = runCatching { readRemoteRecordings(config) }.getOrDefault(emptyList())
-            // A recording on the share is the same recording as the one made here, whichever id
-            // it was stored under: match on the share folder as well as the id, so it is listed
-            // once. (Folders used to be named after the id, now after the show.)
-            val shareDirs = scanned.mapNotNull { it.smbDir?.trim('/') }.toSet()
-            val local = _recordings.value.filter { r ->
-                r.id !in remoteIds && r.shareDir !in shareDirs
+            val scanned = runCatching { readRemoteRecordings(config) }.getOrNull() ?: return@launch
+            synchronized(this@LiveTvRecorder) {
+                _recordings.value = RecordingCatalog.merge(
+                    _recordings.value, scanned,
+                    File(context.filesDir, "recordings_remote").absolutePath + File.separator,
+                    sessions.snapshot(),
+                ).filterNot { it.id in deletedIds }
             }
-            remoteIds.clear()
-            remoteIds += scanned.map { it.id }
-            val taken = local.flatMapTo(HashSet()) { listOf(it.id, it.shareDir) }
-            _recordings.value = (local + scanned.filter { it.id !in taken && it.shareDir !in taken })
-                .sortedByDescending { it.startedAtMs }
         }
     }
 
@@ -1267,7 +1310,7 @@ class LiveTvRecorder @Inject constructor(
         }.distinctBy { it.id }
 
     fun stopServiceIfIdle() {
-        if (jobs.isEmpty() || _recordings.value.none { it.isRecording }) LiveTvRecordingService.stop(context)
+        if (jobs.isEmpty() && sessions.isEmpty()) LiveTvRecordingService.stop(context)
     }
 
     private fun open(url: String, headers: Map<String, String>): HttpURLConnection =

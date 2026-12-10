@@ -1,6 +1,7 @@
 package com.nuvio.tv.livetv.record
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -20,14 +21,11 @@ class RecordingMergeTest {
         status = RecordingStatus.DONE, dir = "/recordings/$id", smb = smb, smbDir = smbDir
     )
 
-    /** The merge refreshRemote does: [local] here, [scanned] read from the share. */
-    private fun merged(local: List<LiveTvRecording>, scanned: List<LiveTvRecording>, alreadyRemote: Set<String>): List<LiveTvRecording> {
-        val shareDirs = scanned.mapNotNull { it.smbDir?.trim('/') }.toSet()
-        val here = local.filter { it.id !in alreadyRemote && it.shareDir !in shareDirs }
-        val taken = here.flatMapTo(HashSet()) { listOf(it.id, it.shareDir) }
-        return (here + scanned.filter { it.id !in taken && it.shareDir !in taken })
-            .sortedByDescending { it.startedAtMs }
-    }
+    private val remoteRoot = "/files/recordings_remote/"
+
+    /** The merge refreshRemote does: the production [RecordingCatalog.merge]. */
+    private fun merged(local: List<LiveTvRecording>, scanned: List<LiveTvRecording>, alreadyRemote: Set<String>): List<LiveTvRecording> =
+        RecordingCatalog.merge(local, scanned, remoteRoot, emptyList())
 
     @Test
     fun `the recording made here is not listed again from the share`() {
@@ -66,10 +64,51 @@ class RecordingMergeTest {
 
     @Test
     fun `a local recording already known to be from the share is not duplicated`() {
-        val here = rec("rec1796094000000", null)
+        // Listed as a remote (placeholder-dir) entry by an earlier scan; the fresh scan
+        // replaces it rather than adding a second copy beside it.
+        val here = rec("rec1796094000000", "The King of Queens", smb = true)
+            .copy(dir = "/files/recordings_remote/The King of Queens")
         val fromShare = rec("rec1796094000000", "The King of Queens", smb = true)
+            .copy(dir = "/files/recordings_remote/The King of Queens")
 
-        // Already counted as a remote entry in a previous scan: replacing it, not adding beside.
         assertEquals(1, merged(listOf(here), listOf(fromShare), setOf("rec1796094000000")).size)
+    }
+
+    @Test
+    fun `a recording being made here is never replaced by its share copy`() {
+        // Regression: the mirror uploads the folder while it records, the scan then matched
+        // it by folder and swapped the local entry for the share's placeholder one (nonexistent
+        // local dir, stale state) — and a scan that found nothing dropped the entry altogether,
+        // which the recorder reads as "stop now".
+        val active = rec("rec1", "Show A").copy(status = RecordingStatus.RECORDING, dir = "/recordings/rec1")
+        val fromShare = rec("rec1", "Show A", smb = true).copy(dir = "/files/recordings_remote/Show A")
+
+        val out = RecordingCatalog.merge(listOf(active), listOf(fromShare), remoteRoot, listOf(active))
+
+        assertEquals(1, out.size)
+        assertEquals("/recordings/rec1", out[0].dir)
+        assertTrue(out[0].isRecording)
+    }
+
+    @Test
+    fun `an active recording survives a scan that finds nothing on the share`() {
+        val active = rec("rec1", "Show A").copy(status = RecordingStatus.RECORDING, dir = "/recordings/rec1")
+
+        val out = RecordingCatalog.merge(listOf(active), emptyList(), remoteRoot, listOf(active))
+
+        assertEquals(listOf(active), out)
+    }
+
+    @Test
+    fun `a share entry from an earlier scan is replaced by the fresh scan`() {
+        val stale = rec("rec9", "Show B", smb = true)
+            .copy(dir = "/files/recordings_remote/Show B", title = "stale copy")
+        val fresh = rec("rec9", "Show B", smb = true)
+            .copy(dir = "/files/recordings_remote/Show B", title = "fresh copy")
+
+        val out = RecordingCatalog.merge(listOf(stale), listOf(fresh), remoteRoot, emptyList())
+
+        assertEquals(1, out.size)
+        assertEquals("fresh copy", out[0].title)
     }
 }
