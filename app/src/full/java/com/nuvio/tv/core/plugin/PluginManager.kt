@@ -51,10 +51,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "PluginManager"
-// Scrapers are network-bound, not CPU-bound. Running more concurrently lets slow
-// providers overlap with fast ones instead of batching in groups of 5. OkHttp's
-// dispatcher + the providers' own internal parallelism stay the real bottleneck.
-private const val MAX_CONCURRENT_SCRAPERS = 10
+// Scrapers look network-bound, but each QuickJS execution also burns CPU parsing
+// site HTML/JS, and low-end TVs (150 MB heap, 4 cores) freeze playback and input
+// when 10 run at once. 3 keeps total search time similar (less GC/thread contention)
+// while leaving cores and memory for the video and the UI thread.
+private const val MAX_CONCURRENT_SCRAPERS = 3
 private const val MAX_RESULT_ITEMS = 150
 private const val MAX_RESPONSE_SIZE = 5 * 1024 * 1024L
 // Outer safety-net timeout for scrapers. The runner now internally caps loadLinks
