@@ -156,7 +156,12 @@ internal fun StreamSourcesSidePanel(
         if (newIndex < 0) return@LaunchedEffect
         val firstVisible = streamListState.firstVisibleItemIndex
         val lastVisible = streamListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: firstVisible
-        if (newIndex < firstVisible || newIndex > lastVisible) {
+        val offScreen = newIndex < firstVisible || newIndex > lastVisible
+        // Results arrive in bursts while searching: this effect reruns per emission, so only
+        // scroll/refocus when the focused row actually left the screen (or the list lost focus).
+        // Re-requesting focus on every emission froze remote input for seconds on slower TVs.
+        if (!offScreen && listHasFocus) return@LaunchedEffect
+        if (offScreen) {
             streamListState.scrollToItem(newIndex)
         }
         if (closeButtonHasFocus || chipsHasFocus) return@LaunchedEffect
